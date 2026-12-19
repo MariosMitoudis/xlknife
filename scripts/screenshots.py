@@ -36,12 +36,14 @@ def main() -> int:
         _xlsx(tmp / "invoices" / f"branch_{i}.xlsx", [["Invoice", "Amount"], [f"00{i}", 10]])
     csv = tmp / "transactions_2025.csv"
     csv.write_text("ID,Amount\n001,5\n")
+    (tmp / "supplier_invoices").mkdir()
+    (tmp / "supplier_invoices" / "inv_0021.pdf").write_bytes(b"%PDF-1.4\n")
 
     app = QApplication(sys.argv)
     apply_theme(app)
     win = MainWindow()
     win.resize(1120, 820)
-    diff, merge, split, match = win.pages
+    diff, merge, split, match, pdf = win.pages
     diff.old_file.set_path(old)
     diff.new_file.set_path(new)
     diff.key.setCurrentText("SKU")
@@ -50,10 +52,11 @@ def main() -> int:
     split.csv.set_path(csv)
     match.left_file.set_path(new)
     match.right_file.set_path(old)
+    pdf.folder.set_path(tmp / "supplier_invoices")
     win.show()
 
     OUT.mkdir(parents=True, exist_ok=True)
-    names = ["compare", "merge", "split", "match"]
+    names = ["compare", "merge", "split", "match", "pdf"]
     if "--tall" in sys.argv:
         win.resize(1120, 1400)
 

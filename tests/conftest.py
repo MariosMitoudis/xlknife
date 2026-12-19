@@ -44,3 +44,43 @@ def write_csv(tmp_path: Path) -> Callable[[str, str], Path]:
         return path
 
     return _write
+
+
+@pytest.fixture
+def write_pdf(tmp_path: Path) -> Callable[..., Path]:
+    """Create a PDF with lines of text and/or a table; ``scanned`` drops the text layer."""
+    pytest.importorskip("reportlab")
+
+    def _write(
+        name: str,
+        lines: Sequence[str] = (),
+        table: Sequence[Sequence[str]] | None = None,
+        ruled: bool = True,
+        scanned: bool = False,
+        password: str | None = None,
+    ) -> Path:
+        from reportlab.lib import colors
+        from reportlab.lib.pagesizes import A4
+        from reportlab.lib.styles import getSampleStyleSheet
+        from reportlab.platypus import Paragraph, SimpleDocTemplate, Table, TableStyle
+
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        doc = SimpleDocTemplate(str(path), pagesize=A4, encrypt=password)
+        story: list[object] = [Paragraph(line, getSampleStyleSheet()["Normal"]) for line in lines]
+        if table is not None:
+            t = Table([list(r) for r in table], repeatRows=1)
+            if ruled:
+                t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.black)]))
+            story.append(t)
+        doc.build(story)
+        if scanned:
+            import pypdfium2 as pdfium
+
+            pdf = pdfium.PdfDocument(str(path))
+            images = [page.render(scale=200 / 72).to_pil().convert("L") for page in pdf]
+            pdf.close()
+            images[0].save(path, save_all=True, append_images=images[1:], resolution=200)
+        return path
+
+    return _write

@@ -20,6 +20,7 @@ from xlknife.core.io import (
     ProgressFn,
     XlknifeError,
     check_output,
+    find_files,
     list_sheets,
     noop_progress,
     read_table,
@@ -66,19 +67,8 @@ class MergeResult:
 
 
 def find_input_files(folder: Path, recursive: bool = False) -> list[Path]:
-    """Return supported spreadsheet files in ``folder``, sorted by name.
-
-    Excel lock files (``~$Book1.xlsx``) are ignored.
-    """
-    folder = Path(folder)
-    if not folder.is_dir():
-        raise XlknifeError(f"Not a folder: {folder}")
-    pattern = "**/*" if recursive else "*"
-    return sorted(
-        p
-        for p in folder.glob(pattern)
-        if p.is_file() and p.suffix.lower() in SUPPORTED_SUFFIXES and not p.name.startswith("~$")
-    )
+    """Return the spreadsheet files in ``folder``, sorted by name."""
+    return find_files(folder, SUPPORTED_SUFFIXES, recursive)
 
 
 def merge_folder(

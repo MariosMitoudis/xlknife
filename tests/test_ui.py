@@ -1,6 +1,7 @@
 """Smoke tests for the Qt layer. Run headless via QT_QPA_PLATFORM=offscreen."""
 
 import os
+import time
 
 import pytest
 
@@ -115,6 +116,41 @@ def test_match_page_rejects_bad_thresholds(window, write_xlsx):
     page.review.setValue(95)
     page.run_panel.run_button.click()
     assert "Thresholds" in page.run_panel.status.text()
+
+
+def test_pdf_page_end_to_end(qtbot, window, write_pdf, tmp_path):
+    from xlknife.core.pdf import PdfMode
+
+    page = page_of(window, "PdfPage")
+    write_pdf("in/a.pdf", ["Invoice No: 0021"])
+    page.folder.set_path(tmp_path / "in")
+    assert page.found.text() == "1 PDF file(s) found"
+    page.mode.setCurrentIndex(page.mode.findData(PdfMode.FIELDS))
+    assert "One row per PDF" in page.mode_hint.text()
+    run_and_wait(qtbot, page)
+    assert (tmp_path / "in" / "in_pdf.xlsx").exists()
+
+
+def test_cancel_stops_a_running_job(qtbot, window, monkeypatch):
+    page = page_of(window, "PdfPage")
+
+    def endless_job():
+        def job(progress):
+            end = time.monotonic() + 5  # bounded, so a broken cancel fails instead of hanging
+            while time.monotonic() < end:
+                progress(1, "Working")
+                time.sleep(0.01)
+
+        return job
+
+    monkeypatch.setattr(page, "make_job", endless_job)
+    page.run_panel.run_button.click()
+    assert not page.run_panel.cancel_button.isHidden()
+    qtbot.waitUntil(lambda: page.run_panel.status.text() == "Working", timeout=5_000)
+    page.run_panel.cancel_button.click()
+    qtbot.waitUntil(lambda: page.run_panel.run_button.isEnabled(), timeout=5_000)
+    assert page.run_panel.status.text().startswith("Cancelled")
+    assert page.run_panel.cancel_button.isHidden()
 
 
 def test_job_errors_are_shown_not_raised(qtbot, window, monkeypatch):

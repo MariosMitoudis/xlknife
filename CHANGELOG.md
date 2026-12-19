@@ -7,6 +7,18 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **PDF to Excel** tool: reads a folder of PDFs into one sheet in one of three modes:
+  Tables, Fields (`Label: value` pairs, one row per PDF) or Text. Digital and scanned PDFs
+  both work. Ruled and borderless tables are rebuilt from word positions, and a header
+  repeated on every page is dropped. Each row records its source file and page.
+- OCR for scanned pages as an optional extra (`pip install xlknife[ocr]`), using RapidOCR.
+  Rows from scans carry an `OCR Confidence` column, and low-confidence cells are
+  highlighted. A Greek recognition model is bundled so it works offline.
+- A **Cancel** button for every tool. Long jobs stop at their next progress update.
+- Design document with the research behind the PDF tool: `docs/design/pdf-to-excel.md`.
+
 ### Fixed
 
 - Text starting with `=` was written to Excel as a formula. It is now kept as text in every

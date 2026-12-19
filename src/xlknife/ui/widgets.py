@@ -197,6 +197,7 @@ class RunPanel(QWidget):
     """Run button, progress bar, status line, result log and output actions."""
 
     run_clicked = pyqtSignal()
+    cancel_clicked = pyqtSignal()
 
     def __init__(self, run_label: str, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -206,6 +207,11 @@ class RunPanel(QWidget):
         self.run_button.setObjectName("Primary")
         self.run_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.run_button.clicked.connect(self.run_clicked)
+
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.cancel_button.setVisible(False)
+        self.cancel_button.clicked.connect(self._cancel)
 
         self.open_button = QPushButton("Open result")
         self.folder_button = QPushButton("Show in folder")
@@ -233,6 +239,7 @@ class RunPanel(QWidget):
         buttons = QHBoxLayout()
         buttons.setSpacing(8)
         buttons.addWidget(self.run_button)
+        buttons.addWidget(self.cancel_button)
         buttons.addSpacing(8)
         buttons.addWidget(self.status, 1)
         buttons.addWidget(self.open_button)
@@ -258,15 +265,27 @@ class RunPanel(QWidget):
         self.progress.setVisible(True)
         self.log.clear()
         self.log.setVisible(False)
+        self.cancel_button.setEnabled(True)
+        self.cancel_button.setVisible(True)
         self._set_status("Starting...")
+
+    def _cancel(self) -> None:
+        self.cancel_button.setEnabled(False)
+        self._set_status("Cancelling...")
+        self.cancel_clicked.emit()
+
+    def _stop(self) -> None:
+        self.run_button.setEnabled(True)
+        self.cancel_button.setVisible(False)
+        self.progress.setVisible(False)
 
     def update_progress(self, pct: int, message: str) -> None:
         self.progress.setValue(pct)
-        self._set_status(message)
+        if self.cancel_button.isEnabled():  # keep "Cancelling..." visible once clicked
+            self._set_status(message)
 
     def succeed(self, lines: list[str], outputs: list[Path]) -> None:
-        self.run_button.setEnabled(True)
-        self.progress.setVisible(False)
+        self._stop()
         self._outputs = outputs
         self._set_status("Done", "ok")
         self.log.setPlainText("\n".join(lines))
@@ -275,8 +294,7 @@ class RunPanel(QWidget):
         self.folder_button.setVisible(bool(outputs))
 
     def fail(self, message: str, details: str = "") -> None:
-        self.run_button.setEnabled(True)
-        self.progress.setVisible(False)
+        self._stop()
         self._set_status(message, "error")
         if details:
             self.log.setPlainText(details)

@@ -1,0 +1,89 @@
+from __future__ import annotations
+
+from PyQt6.QtWidgets import QCheckBox, QComboBox, QLabel
+
+from xlknife.core.io import XlknifeError, find_files
+from xlknife.core.ocr import OcrLanguage, ocr_available
+from xlknife.core.pdf import PdfMode, PdfOptions, pdf_to_excel
+from xlknife.ui.pages.base import ToolPage, require_output
+from xlknife.ui.widgets import EXCEL_FILTER, Card, PathPicker, PickMode
+from xlknife.ui.worker import Job
+
+MODE_HINTS = {
+    PdfMode.TABLES: "Every table row from every PDF in one sheet, with columns lined up by "
+    "header. For reports, statements and price lists.",
+    PdfMode.FIELDS: "One row per PDF, one column per 'Label: value' pair. For invoices, "
+    "forms and certificates.",
+    PdfMode.TEXT: "One row per line of text. Works on anything.",
+}
+
+
+class PdfPage(ToolPage):
+    title = "PDF to Excel"
+    subtitle = (
+        "Read a folder of PDFs of the same kind into one sheet. Text, tables and scanned "
+        "pages all work; scanned text is read with OCR and doubtful cells are highlighted."
+    )
+    run_label = "Extract"
+
+    def build_form(self) -> None:
+        src = Card("Source")
+        self.folder = PathPicker(PickMode.FOLDER)
+        self.found = QLabel("")
+        self.found.setObjectName("Hint")
+        src.add_field("Folder", self.folder)
+        src.add_field("", self.found)
+        self.recursive = QCheckBox("Include subfolders")
+        src.add_widget(self.recursive)
+
+        read = Card("Reading")
+        self.mode = QComboBox()
+        for mode in PdfMode:
+            self.mode.addItem(mode.value, mode)
+        self.mode_hint = read.add_field("Read as", self.mode, MODE_HINTS[PdfMode.TABLES])
+        self.language = QComboBox()
+        for language in OcrLanguage:
+            self.language.addItem(language.value, language)
+        read.add_field(
+            "Scan language",
+            self.language,
+            "Used only for scanned pages."
+            if ocr_available()
+            else "OCR is not installed, so scanned pages will be skipped. "
+            "Install it with: pip install xlknife[ocr]",
+        )
+
+        out = Card("Output")
+        self.output = PathPicker(PickMode.SAVE_FILE, EXCEL_FILTER)
+        out.add_field("Save as", self.output)
+
+        for w in (src, read, out):
+            self.body.addWidget(w)
+        self.folder.path_changed.connect(self._folder_changed)
+        self.recursive.toggled.connect(self._folder_changed)
+        self.mode.currentIndexChanged.connect(self._mode_changed)
+
+    def _mode_changed(self) -> None:
+        if self.mode_hint is not None:
+            self.mode_hint.setText(MODE_HINTS[self.mode.currentData()])
+
+    def _folder_changed(self, *_: object) -> None:
+        folder = self.folder.path()
+        if not folder or not folder.is_dir():
+            self.found.setText("")
+            return
+        files = find_files(folder, {".pdf"}, self.recursive.isChecked())
+        self.found.setText(f"{len(files)} PDF file(s) found" if files else "No PDFs found")
+        self.output.suggest(folder / f"{folder.name}_pdf.xlsx")
+
+    def make_job(self) -> Job:
+        folder = self.folder.path()
+        if folder is None or not folder.is_dir():
+            raise XlknifeError("Choose a folder containing the PDFs.")
+        output = require_output(self.output.path())
+        options = PdfOptions(
+            mode=self.mode.currentData(),
+            recursive=self.recursive.isChecked(),
+            ocr_language=self.language.currentData(),
+        )
+        return lambda progress: pdf_to_excel(folder, output, options, progress)
