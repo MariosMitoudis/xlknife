@@ -31,9 +31,10 @@ from xlknife.core.excel import (
     FILL_REVIEW,
     TEXT_FORMAT,
     autofit_columns,
+    write_cell,
     write_header,
 )
-from xlknife.core.io import ProgressFn, XlknifeError, noop_progress, read_table
+from xlknife.core.io import ProgressFn, XlknifeError, check_output, noop_progress, read_table
 
 
 class Scorer(str, Enum):
@@ -93,6 +94,10 @@ class MatchResult:
     matches: list[Match]
     output: Path | None = None
     counts: Counter[MatchStatus] = field(default_factory=Counter)
+
+    @property
+    def outputs(self) -> list[Path]:
+        return [self.output] if self.output else []
 
     def summary_lines(self) -> list[str]:
         total = len(self.matches) or 1
@@ -207,6 +212,8 @@ def match_files(
     right_sheet: str | int = 0,
     progress: ProgressFn = noop_progress,
 ) -> MatchResult:
+    options.validate()
+    check_output(output, [left_path, right_path])
     progress(2, "Reading left dataset")
     left = read_table(left_path, left_sheet)
     progress(6, "Reading right dataset")
@@ -287,9 +294,9 @@ def write_match_report(
             *copied,
         ]
         for c, v in enumerate(values, start=1):
-            cell = ws.cell(row=r, column=c, value=v if v != "" else None)
-            if isinstance(v, str):
-                cell.number_format = TEXT_FORMAT
+            write_cell(
+                ws, r, c, v if v != "" else None, TEXT_FORMAT if isinstance(v, str) else None
+            )
         ws.cell(row=r, column=status_col).fill = _STATUS_FILL[m.status]
 
     autofit_columns(ws, [headers] + [list(r) for r in left.head(300).itertuples(index=False)])

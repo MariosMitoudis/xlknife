@@ -7,6 +7,30 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Fixed
+
+- Text starting with `=` was written to Excel as a formula. It is now kept as text in every
+  tool.
+- Cells containing control characters made every tool fail. Those characters, which Excel
+  cannot store, are now removed.
+- A CSV row with more fields than the header lost its first value. Extra fields now get
+  their own `Column N` columns.
+- The output file could be saved over one of the input files. All tools now refuse.
+- Compare silently merged rows whose key was empty, or that differed only in case while
+  "Ignore case" was on. These are now reported as repeated keys.
+- Merge skipped any file that already had a `Source File` column. That column is now kept.
+- Merge's type detection no longer converts values that would display differently in Excel
+  (`-0`, `true`, `2024-01-05T10:00`, long decimals). Integers are written with a `0` number
+  format, so long numbers such as phone numbers no longer show as `3.07E+11`.
+- Corrupt or password-protected workbooks now show a clear message instead of an
+  unexpected error.
+- CSVs with very long cells (over 128 KB) can now be read.
+
+### Changed
+
+- Split CSV streams rows directly instead of going through pandas.
+- Adding a tool now takes three steps, documented in `CONTRIBUTING.md`.
+
 ## [0.1.0] - 2026-12-19
 
 ### Added

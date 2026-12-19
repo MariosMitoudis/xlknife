@@ -23,14 +23,15 @@ from enum import Enum
 
 import pandas as pd
 
-_INT_RE = re.compile(r"^-?(0|[1-9]\d{0,14})$")  # <=15 digits, no leading zeros
+# Each pattern only accepts text that Excel will display back character for character.
+_INT_RE = re.compile(r"^(0|-?[1-9]\d{0,14})$")  # no leading zeros, no "-0", <=15 digits
 _FLOAT_RE = re.compile(r"^-?(0|[1-9]\d*)\.\d*[1-9]$")  # no trailing zeros
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
-_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}$")
-_BOOL_VALUES = {"TRUE": True, "FALSE": False}
+_DATETIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
+_BOOL_VALUES = {"TRUE": True, "FALSE": False}  # Excel's own spelling only
 
-# Excel stores 15 significant digits exactly.
-_MAX_SIGNIFICANT_DIGITS = 15
+# Excel's General format shows at most ~11 characters of a decimal before rounding it.
+_MAX_DECIMAL_LENGTH = 11
 
 
 class ColumnType(str, Enum):
@@ -100,21 +101,17 @@ def clean_frame(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
 # Type inference
 # --------------------------------------------------------------------------- #
 def guess_type(value: str) -> ColumnType:
-    if value.upper() in _BOOL_VALUES:
+    if value in _BOOL_VALUES:
         return ColumnType.BOOLEAN
     if _INT_RE.match(value):
         return ColumnType.INTEGER
-    if _FLOAT_RE.match(value) and _significant_digits(value) <= _MAX_SIGNIFICANT_DIGITS:
+    if _FLOAT_RE.match(value) and len(value) <= _MAX_DECIMAL_LENGTH:
         return ColumnType.DECIMAL
     if _DATE_RE.match(value) and _parse_date(value) is not None:
         return ColumnType.DATE
     if _DATETIME_RE.match(value) and _parse_datetime(value) is not None:
         return ColumnType.DATETIME
     return ColumnType.TEXT
-
-
-def _significant_digits(value: str) -> int:
-    return len(value.lstrip("-").replace(".", "").lstrip("0"))
 
 
 def _parse_date(value: str) -> dt.date | None:
@@ -153,7 +150,7 @@ def convert_value(value: str, kind: ColumnType) -> object | None:
     if kind is ColumnType.DATETIME:
         return _parse_datetime(value)
     if kind is ColumnType.BOOLEAN:
-        return _BOOL_VALUES[value.upper()]
+        return _BOOL_VALUES[value]
     return value
 
 

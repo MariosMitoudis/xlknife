@@ -58,12 +58,12 @@ src/xlknife/
 │   ├── merge.py     # folder append with column alignment
 │   ├── split.py     # streaming CSV -> xlsx (openpyxl write-only mode)
 │   ├── match.py     # RapidFuzz matching, scoring and review flags
-│   └── excel.py     # shared openpyxl styling
+│   └── excel.py     # safe cell writing ("=..." stays text) and shared styling
 └── ui/              # PyQt6 shell
     ├── theme.py     # design tokens + one stylesheet
     ├── worker.py    # QThread runner so the UI never blocks
     ├── widgets.py   # PathPicker (drag & drop), Card, RunPanel
-    └── pages/       # one page per tool, all built on ToolPage
+    └── pages/       # one page per tool on top of ToolPage; listed in pages/__init__.py
 ```
 
 - **Separation of concerns.** Every tool is a plain function in `core` that takes paths and
@@ -73,9 +73,11 @@ src/xlknife/
 - **Errors users can act on.** Expected problems raise `XlknifeError` with a plain-language
   message ("Key column 'ID' has duplicate values in the new sheet ('17', '42')"). Unexpected
   ones are caught at the thread boundary and shown with details instead of crashing.
-- **Tested.** Core modules have unit tests for the edge cases that matter (leading zeros,
-  encodings, duplicate keys, ambiguous matches); the UI has pytest-qt smoke tests that drive
-  a page end to end.
+- **Tested.** Unit tests cover the edge cases that matter (leading zeros, formula-like text,
+  ragged CSVs, encodings, duplicate keys, ambiguous matches), and pytest-qt tests drive every
+  page end to end. Coverage is about 95%, UI included.
+- **Easy to extend.** A new tool is a core module, its tests and one page class added to a
+  list. See [Adding a tool](CONTRIBUTING.md#adding-a-tool).
 
 ## Development
 

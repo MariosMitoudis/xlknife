@@ -9,6 +9,24 @@ pip install -e ".[dev]"
 pre-commit install   # optional: runs ruff on every commit
 ```
 
+## Adding a tool
+
+A tool is three small pieces. Copy an existing one (`split` is the shortest) and rename.
+
+1. **Logic**: `src/xlknife/core/<tool>.py`, with no Qt imports. One entry function that takes
+   paths, a frozen `<Tool>Options` dataclass and a `progress` callback, and returns a result
+   with `summary_lines()` and `outputs`. Raise `XlknifeError` for anything the user can fix.
+   Read files with `io.read_table` / `io.iter_rows` and write cells with `excel.write_cell`
+   so values are never altered, and call `io.check_output` so an input is never overwritten.
+2. **Tests**: `tests/test_<tool>.py` against the entry function.
+3. **Page**: `src/xlknife/ui/pages/<tool>_page.py`, a `ToolPage` subclass with `title`,
+   `subtitle`, `run_label`, `build_form()` (add `Card`s to `self.body`) and `make_job()`
+   (validate the form, return `lambda progress: <entry function>(..., progress)`).
+   Append the class to `PAGES` in `src/xlknife/ui/pages/__init__.py`.
+
+The sidebar entry, `Ctrl+N` shortcut, background thread, progress bar, error display and
+"Open result" buttons all come for free. `tests/test_ui.py` checks every registered page.
+
 ## Workflow
 
 1. Branch from `main`: `feat/<short-name>`, `fix/<short-name>`, `docs/...`, `chore/...`.

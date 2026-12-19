@@ -1,4 +1,4 @@
-"""Reading and writing tabular files without mangling the data.
+"""Reading tabular files without mangling the data.
 
 The golden rule of xlknife: **values are read as text**. pandas' default type
 inference turns ``"021"`` into ``21`` and ``"1E5"`` into ``100000.0``; we never
@@ -8,13 +8,16 @@ let that happen implicitly. Any type conversion is an explicit, opt-in step
 
 from __future__ import annotations
 
+import codecs
 import csv
 import datetime as dt
-from collections.abc import Callable, Iterator
+import zipfile
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 import pandas as pd
-from openpyxl import load_workbook
+from openpyxl import Workbook, load_workbook
+from openpyxl.utils.exceptions import InvalidFileException
 
 EXCEL_SUFFIXES = {".xlsx", ".xlsm"}
 CSV_SUFFIXES = {".csv", ".tsv", ".txt"}
@@ -22,6 +25,9 @@ SUPPORTED_SUFFIXES = EXCEL_SUFFIXES | CSV_SUFFIXES
 
 # Excel's hard limit is 1,048,576 rows including the header row.
 EXCEL_MAX_ROWS = 1_048_576
+
+# The default (128 KB) rejects CSVs with very long cells; 2**31-1 fits a C long on Windows.
+csv.field_size_limit(2**31 - 1)
 
 ProgressFn = Callable[[int, str], None]
 """Callback ``(percent 0-100, message)`` used by long-running tools."""
@@ -36,25 +42,27 @@ class XlknifeError(Exception):
 
 
 # --------------------------------------------------------------------------- #
-# Encoding / delimiter detection
+# CSV
 # --------------------------------------------------------------------------- #
-_ENCODINGS = ("utf-8-sig", "cp1252", "latin-1")
+_ENCODINGS = ("utf-8-sig", "cp1252")
 
 
 def detect_encoding(path: Path, sample_bytes: int = 1 << 20) -> str:
     """Return the first encoding that decodes a sample of ``path`` cleanly."""
-    raw = path.open("rb").read(sample_bytes)
+    with path.open("rb") as fh:
+        raw = fh.read(sample_bytes)
     for enc in _ENCODINGS:
         try:
-            raw.decode(enc)
+            # final=False tolerates a multi-byte character cut off at the sample end.
+            codecs.getincrementaldecoder(enc)().decode(raw, final=False)
         except UnicodeDecodeError:
             continue
         return enc
-    return "latin-1"  # never fails
+    return "latin-1"  # decodes any byte sequence
 
 
 def detect_delimiter(path: Path, encoding: str) -> str:
-    """Sniff the delimiter from the first few lines; fall back to a comma."""
+    """Sniff the delimiter from the first few lines; fall back to a comma or tab."""
     with path.open("r", encoding=encoding, newline="") as fh:
         sample = "".join(fh.readline() for _ in range(20))
     try:
@@ -63,8 +71,22 @@ def detect_delimiter(path: Path, encoding: str) -> str:
         return "\t" if path.suffix.lower() == ".tsv" else ","
 
 
+def iter_csv_rows(path: Path) -> Iterator[list[str]]:
+    """Stream a CSV as lists of strings (header first), skipping blank lines."""
+    path = Path(path)
+    encoding = detect_encoding(path)
+    delimiter = detect_delimiter(path, encoding)
+    with path.open("r", encoding=encoding, newline="") as fh:
+        try:
+            for row in csv.reader(fh, delimiter=delimiter):
+                if any(row):
+                    yield row
+        except csv.Error as exc:
+            raise XlknifeError(f"{path.name} is not a readable CSV: {exc}") from exc
+
+
 # --------------------------------------------------------------------------- #
-# Cell -> text conversion
+# Excel
 # --------------------------------------------------------------------------- #
 def cell_to_text(value: object) -> str:
     """Convert an openpyxl cell value to the text a user would expect to see.
@@ -79,8 +101,7 @@ def cell_to_text(value: object) -> str:
     if isinstance(value, float):
         if value.is_integer() and abs(value) < 1e15:
             return str(int(value))
-        # 15 significant digits is what Excel itself displays, so 0.1 + 0.2
-        # shows as 0.3 rather than 0.30000000000000004.
+        # 15 significant digits is what Excel itself displays (0.1 + 0.2 -> 0.3).
         return f"{value:.15g}"
     if isinstance(value, dt.datetime):
         if value.time() == dt.time(0, 0):
@@ -91,7 +112,82 @@ def cell_to_text(value: object) -> str:
     return str(value)
 
 
-def _dedupe_headers(headers: list[str]) -> list[str]:
+def _open_workbook(path: Path) -> Workbook:
+    try:
+        return load_workbook(path, read_only=True, data_only=True)
+    except (zipfile.BadZipFile, InvalidFileException, KeyError) as exc:
+        raise XlknifeError(
+            f"{path.name} is not a valid Excel file (is it password-protected or corrupt?)"
+        ) from exc
+
+
+def _iter_excel_rows(path: Path, sheet: str | int) -> Iterator[list[str]]:
+    """Stream a worksheet as lists of strings, skipping fully blank rows."""
+    wb = _open_workbook(path)
+    try:
+        try:
+            ws = wb[sheet] if isinstance(sheet, str) else wb.worksheets[sheet]
+        except (KeyError, IndexError) as exc:
+            raise XlknifeError(f"Sheet '{sheet}' not found in {path.name}") from exc
+        for row in ws.iter_rows(values_only=True):
+            values = [cell_to_text(v) for v in row]
+            if any(values):
+                yield values
+    finally:
+        wb.close()
+
+
+# --------------------------------------------------------------------------- #
+# Public API
+# --------------------------------------------------------------------------- #
+def list_sheets(path: Path) -> list[str]:
+    """Return worksheet names for an Excel file, or ``[]`` for CSV."""
+    path = Path(path)
+    if path.suffix.lower() not in EXCEL_SUFFIXES:
+        return []
+    wb = _open_workbook(path)
+    try:
+        return list(wb.sheetnames)
+    finally:
+        wb.close()
+
+
+def iter_rows(path: Path, sheet: str | int = 0) -> Iterator[list[str]]:
+    """Stream any supported file as lists of strings, header row first."""
+    path = Path(path)
+    suffix = path.suffix.lower()
+    if not path.is_file():
+        raise XlknifeError(f"File not found: {path}")
+    if suffix in CSV_SUFFIXES:
+        return iter_csv_rows(path)
+    if suffix in EXCEL_SUFFIXES:
+        return _iter_excel_rows(path, sheet)
+    raise XlknifeError(f"Unsupported file type '{suffix}'. Use .xlsx, .xlsm or .csv.")
+
+
+def read_headers(path: Path, sheet: str | int = 0) -> list[str]:
+    """Return only the header row; cheap enough to populate UI pickers."""
+    return dedupe_headers(next(iter_rows(path, sheet), []))
+
+
+def read_table(path: Path, sheet: str | int = 0) -> pd.DataFrame:
+    """Read an Excel sheet or CSV into a DataFrame of **strings only**.
+
+    Empty cells become ``""`` (never ``NaN``). Rows longer than the header get
+    extra ``Column N`` columns rather than losing data.
+    """
+    rows = iter_rows(path, sheet)
+    header = next(rows, None)
+    if header is None:
+        return pd.DataFrame()
+    data = list(rows)
+    width = max([len(header), *map(len, data)])
+    padded = [r + [""] * (width - len(r)) for r in data]
+    header = header + [""] * (width - len(header))
+    return pd.DataFrame(padded, columns=dedupe_headers(header), dtype=str)
+
+
+def dedupe_headers(headers: Iterable[str]) -> list[str]:
     """Make headers unique and non-empty (``Column 3``, ``Name (2)``)."""
     seen: dict[str, int] = {}
     out: list[str] = []
@@ -106,112 +202,15 @@ def _dedupe_headers(headers: list[str]) -> list[str]:
     return out
 
 
-# --------------------------------------------------------------------------- #
-# Public readers
-# --------------------------------------------------------------------------- #
-def list_sheets(path: Path) -> list[str]:
-    """Return worksheet names for an Excel file, or ``[]`` for CSV."""
-    path = Path(path)
-    if path.suffix.lower() not in EXCEL_SUFFIXES:
-        return []
-    wb = load_workbook(path, read_only=True)
-    try:
-        return list(wb.sheetnames)
-    finally:
-        wb.close()
-
-
-def read_table(path: Path, sheet: str | int = 0) -> pd.DataFrame:
-    """Read an Excel sheet or CSV into a DataFrame of **strings only**.
-
-    Empty cells become ``""`` (never ``NaN``) so comparisons are predictable.
-    """
-    path = Path(path)
-    suffix = path.suffix.lower()
-    if not path.exists():
-        raise XlknifeError(f"File not found: {path}")
-    if suffix in CSV_SUFFIXES:
-        return _read_csv(path)
-    if suffix in EXCEL_SUFFIXES:
-        return _read_excel(path, sheet)
-    raise XlknifeError(f"Unsupported file type '{suffix}'. Use .xlsx, .xlsm or .csv.")
-
-
-def read_headers(path: Path, sheet: str | int = 0) -> list[str]:
-    """Return only the header row; cheap enough to populate UI pickers."""
-    path = Path(path)
-    if path.suffix.lower() in CSV_SUFFIXES:
-        enc = detect_encoding(path)
-        delim = detect_delimiter(path, enc)
-        with path.open("r", encoding=enc, newline="") as fh:
-            first = next(csv.reader(fh, delimiter=delim), [])
-        return _dedupe_headers(first)
-    wb = load_workbook(path, read_only=True, data_only=True)
-    try:
-        ws = wb[sheet] if isinstance(sheet, str) else wb.worksheets[sheet]
-        row = next(ws.iter_rows(max_row=1, values_only=True), ())
-        return _dedupe_headers([cell_to_text(v) for v in row])
-    finally:
-        wb.close()
-
-
-def _read_csv(path: Path) -> pd.DataFrame:
-    enc = detect_encoding(path)
-    delim = detect_delimiter(path, enc)
-    df = pd.read_csv(
-        path,
-        dtype=str,
-        keep_default_na=False,
-        na_filter=False,
-        encoding=enc,
-        sep=delim,
-        engine="python" if len(delim) > 1 else "c",
-    )
-    df.columns = _dedupe_headers([str(c) for c in df.columns])
-    return df
-
-
-def _read_excel(path: Path, sheet: str | int) -> pd.DataFrame:
-    # Reading through openpyxl ourselves (instead of pd.read_excel) lets us
-    # control the value->text conversion exactly.
-    wb = load_workbook(path, read_only=True, data_only=True)
-    try:
-        try:
-            ws = wb[sheet] if isinstance(sheet, str) else wb.worksheets[sheet]
-        except (KeyError, IndexError) as exc:
-            raise XlknifeError(f"Sheet '{sheet}' not found in {path.name}") from exc
-        rows = ws.iter_rows(values_only=True)
-        header = next(rows, None)
-        if header is None:
-            return pd.DataFrame()
-        columns = _dedupe_headers([cell_to_text(v) for v in header])
-        width = len(columns)
-        data: list[list[str]] = []
-        for row in rows:
-            values = [cell_to_text(v) for v in row[:width]]
-            if not any(values):
-                continue  # skip fully blank rows (common at the end of sheets)
-            values.extend([""] * (width - len(values)))
-            data.append(values)
-    finally:
-        wb.close()
-    return pd.DataFrame(data, columns=columns, dtype=str)
-
-
-def iter_csv_chunks(path: Path, chunk_rows: int) -> Iterator[pd.DataFrame]:
-    """Stream a (possibly huge) CSV as string DataFrames of ``chunk_rows``."""
-    path = Path(path)
-    enc = detect_encoding(path)
-    delim = detect_delimiter(path, enc)
-    yield from pd.read_csv(
-        path,
-        dtype=str,
-        keep_default_na=False,
-        na_filter=False,
-        encoding=enc,
-        sep=delim,
-        chunksize=chunk_rows,
-    )
+def check_output(output: Path, inputs: Iterable[Path]) -> None:
+    """Refuse to write a result over one of the files being read."""
+    target = Path(output).resolve()
+    for path in inputs:
+        if Path(path).resolve() == target:
+            raise XlknifeError(
+                f"The output file would overwrite the input {Path(path).name}. "
+                "Choose a different name."
+            )
 
 
 def count_lines(path: Path) -> int:
@@ -226,11 +225,9 @@ def count_lines(path: Path) -> int:
 def unique_path(path: Path) -> Path:
     """Return ``path`` or ``path (2)``, ``path (3)``... if it already exists."""
     path = Path(path)
-    if not path.exists():
-        return path
     n = 2
-    while True:
+    candidate = path
+    while candidate.exists():
         candidate = path.with_name(f"{path.stem} ({n}){path.suffix}")
-        if not candidate.exists():
-            return candidate
         n += 1
+    return candidate

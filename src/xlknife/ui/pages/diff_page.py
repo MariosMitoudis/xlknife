@@ -1,15 +1,12 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 from PyQt6.QtWidgets import QCheckBox, QComboBox
 
-from xlknife.core.diff import DiffOptions, DiffResult, diff_files
-from xlknife.ui.pages._output import OutputSuggester
+from xlknife.core.diff import DiffOptions, diff_files
 from xlknife.ui.pages.base import (
     ToolPage,
-    fill_columns,
     fill_sheets,
+    headers_of,
     require_file,
     require_output,
     selected_sheet,
@@ -58,7 +55,6 @@ class DiffPage(ToolPage):
 
         out = Card("Output")
         self.output = PathPicker(PickMode.SAVE_FILE, EXCEL_FILTER)
-        self._suggest = OutputSuggester(self.output)
         out.add_field("Save report as", self.output)
 
         for w in (files, match, out):
@@ -78,20 +74,19 @@ class DiffPage(ToolPage):
         self._refresh_keys()
         old, new = self.old_file.path(), self.new_file.path()
         if old and new and new.is_file():
-            self._suggest.suggest(new.with_name(f"{new.stem}_vs_{old.stem}_diff.xlsx"))
+            self.output.suggest(new.with_name(f"{new.stem}_vs_{old.stem}_diff.xlsx"))
 
     def _refresh_keys(self) -> None:
-        old_cols = fill_columns(QComboBox(), self.old_file.path(), selected_sheet(self.old_sheet))
+        old_cols = headers_of(self.old_file.path(), selected_sheet(self.old_sheet))
         previous = self.key.currentText()
-        new_cols = fill_columns(
-            self.key, self.new_file.path(), selected_sheet(self.new_sheet), ROW_POSITION
-        )
-        # Only columns present in both files can be keys.
-        for col in new_cols:
-            if old_cols and col not in old_cols:
-                self.key.removeItem(self.key.findText(col))
-        idx = self.key.findText(previous)
-        self.key.setCurrentIndex(max(idx, 0))
+        self.key.blockSignals(True)
+        self.key.clear()
+        self.key.addItem(ROW_POSITION, None)
+        for col in headers_of(self.new_file.path(), selected_sheet(self.new_sheet)):
+            if not old_cols or col in old_cols:  # a key must exist in both files
+                self.key.addItem(col, col)
+        self.key.setCurrentIndex(max(self.key.findText(previous), 0))
+        self.key.blockSignals(False)
 
     def make_job(self) -> Job:
         old = require_file(self.old_file.path(), "old version")
@@ -107,7 +102,3 @@ class DiffPage(ToolPage):
         return lambda progress: diff_files(
             old, new, output, options, old_sheet, new_sheet, progress
         )
-
-    def describe_result(self, result: DiffResult) -> tuple[list[str], list[Path]]:
-        assert result.output is not None
-        return [*result.summary_lines(), "", f"Saved to {result.output}"], [result.output]

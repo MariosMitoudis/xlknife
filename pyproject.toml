@@ -59,7 +59,7 @@ qt_api = "pyqt6"
 
 [tool.coverage.run]
 source = ["xlknife"]
-omit = ["src/xlknife/ui/*", "src/xlknife/app.py", "src/xlknife/__main__.py"]
+omit = ["src/xlknife/__main__.py"]
 
 [tool.ruff]
 line-length = 100

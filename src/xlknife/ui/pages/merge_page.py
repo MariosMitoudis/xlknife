@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 from PyQt6.QtWidgets import QCheckBox, QLabel
 
 from xlknife.core.io import XlknifeError
-from xlknife.core.merge import MergeOptions, MergeResult, find_input_files, merge_folder
-from xlknife.ui.pages._output import OutputSuggester
+from xlknife.core.merge import MergeOptions, find_input_files, merge_folder
 from xlknife.ui.pages.base import ToolPage, require_output
 from xlknife.ui.widgets import EXCEL_FILTER, Card, PathPicker, PickMode
 from xlknife.ui.worker import Job
@@ -50,7 +47,6 @@ class MergePage(ToolPage):
 
         out = Card("Output")
         self.output = PathPicker(PickMode.SAVE_FILE, EXCEL_FILTER)
-        self._suggest = OutputSuggester(self.output)
         out.add_field("Save as", self.output)
 
         for w in (src, clean, out):
@@ -70,7 +66,7 @@ class MergePage(ToolPage):
         self.found.setText(
             f"{len(files)} spreadsheet file(s) found" if files else "No spreadsheets found"
         )
-        self._suggest.suggest(folder / f"{folder.name}_merged.xlsx")
+        self.output.suggest(folder / f"{folder.name}_merged.xlsx")
 
     def make_job(self) -> Job:
         folder = self.folder.path()
@@ -85,6 +81,3 @@ class MergePage(ToolPage):
             deduplicate=self.dedupe.isChecked(),
         )
         return lambda progress: merge_folder(folder, output, options, progress)
-
-    def describe_result(self, result: MergeResult) -> tuple[list[str], list[Path]]:
-        return [*result.summary_lines(), "", f"Saved to {result.output}"], [result.output]

@@ -1,13 +1,10 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QCheckBox, QComboBox, QDoubleSpinBox, QListWidget, QListWidgetItem
 
 from xlknife.core.io import XlknifeError
-from xlknife.core.match import MatchOptions, MatchResult, Scorer, match_files
-from xlknife.ui.pages._output import OutputSuggester
+from xlknife.core.match import MatchOptions, Scorer, match_files
 from xlknife.ui.pages.base import (
     ToolPage,
     fill_columns,
@@ -93,7 +90,6 @@ class MatchPage(ToolPage):
 
         out = Card("Output")
         self.output = PathPicker(PickMode.SAVE_FILE, EXCEL_FILTER)
-        self._suggest = OutputSuggester(self.output)
         out.add_field("Save report as", self.output)
 
         for w in (left, right, scoring, out):
@@ -115,7 +111,7 @@ class MatchPage(ToolPage):
             fill_sheets(self.left_sheet, path)
         fill_columns(self.left_col, path, selected_sheet(self.left_sheet))
         if path and path.is_file():
-            self._suggest.suggest(path.with_name(f"{path.stem}_matched.xlsx"))
+            self.output.suggest(path.with_name(f"{path.stem}_matched.xlsx"))
 
     def _right_changed(self, reload_sheets: bool) -> None:
         path = self.right_file.path()
@@ -154,7 +150,3 @@ class MatchPage(ToolPage):
         options.validate()
         ls, rs = selected_sheet(self.left_sheet), selected_sheet(self.right_sheet)
         return lambda progress: match_files(left, right, output, options, ls, rs, progress)
-
-    def describe_result(self, result: MatchResult) -> tuple[list[str], list[Path]]:
-        assert result.output is not None
-        return [*result.summary_lines(), "", f"Saved to {result.output}"], [result.output]

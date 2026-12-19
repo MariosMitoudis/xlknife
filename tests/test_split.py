@@ -40,3 +40,34 @@ def test_split_into_sheets(big_csv, tmp_path):
 def test_rows_per_part_validated(big_csv, tmp_path):
     with pytest.raises(XlknifeError):
         split_csv(big_csv, tmp_path, SplitOptions(rows_per_part=0))
+
+
+def test_header_only_csv_gives_one_empty_part(write_csv, tmp_path):
+    result = split_csv(write_csv("h.csv", "A,B\n"), tmp_path / "out")
+    assert (result.parts, result.rows) == (1, 0)
+    assert list(load_workbook(result.outputs[0]).active.values) == [("A", "B")]
+
+
+def test_empty_csv_rejected(write_csv, tmp_path):
+    with pytest.raises(XlknifeError, match="empty"):
+        split_csv(write_csv("e.csv", ""), tmp_path / "out")
+
+
+def test_exact_multiple_does_not_create_empty_part(write_csv, tmp_path):
+    csv = write_csv("x.csv", "A\n1\n2\n3\n4\n")
+    assert split_csv(csv, tmp_path / "out", SplitOptions(rows_per_part=2)).parts == 2
+
+
+def test_existing_outputs_are_not_overwritten(big_csv, tmp_path):
+    opts = SplitOptions(rows_per_part=10, mode=SplitMode.SHEETS)
+    first = split_csv(big_csv, tmp_path / "out", opts).outputs[0]
+    second = split_csv(big_csv, tmp_path / "out", opts).outputs[0]
+    assert first != second
+    assert second.name == "big_split (2).xlsx"
+
+
+def test_awkward_values_survive(write_csv, tmp_path):
+    csv = write_csv("w.csv", "A,B\n=1+1,a\x01b\n")
+    ws = load_workbook(split_csv(csv, tmp_path / "out").outputs[0]).active
+    assert (ws["A2"].value, ws["A2"].data_type) == ("=1+1", "s")
+    assert ws["B2"].value == "ab"

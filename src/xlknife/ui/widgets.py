@@ -55,6 +55,7 @@ class PathPicker(QWidget):
     ) -> None:
         super().__init__(parent)
         self.mode, self.file_filter = mode, file_filter
+        self._suggested = ""
         self.edit = QLineEdit()
         self.edit.setPlaceholderText(placeholder or self._default_placeholder())
         self.edit.setAcceptDrops(False)  # the container handles drops
@@ -84,6 +85,13 @@ class PathPicker(QWidget):
 
     def set_path(self, path: Path | str) -> None:
         self.edit.setText(str(path))
+
+    def suggest(self, path: Path) -> None:
+        """Fill in a default path, unless the user has chosen their own."""
+        current = self.edit.text()
+        if not current or current == self._suggested:
+            self._suggested = str(path)
+            self.edit.setText(self._suggested)
 
     # -- internals -------------------------------------------------------------
     def _browse(self) -> None:
