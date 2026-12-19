@@ -1,12 +1,9 @@
 from __future__ import annotations
 
-from pathlib import Path
-
 from PyQt6.QtWidgets import QButtonGroup, QRadioButton, QSpinBox
 
 from xlknife.core.io import XlknifeError
-from xlknife.core.split import MAX_ROWS_PER_PART, SplitMode, SplitOptions, SplitResult, split_csv
-from xlknife.ui.pages._output import OutputSuggester
+from xlknife.core.split import MAX_ROWS_PER_PART, SplitMode, SplitOptions, split_csv
 from xlknife.ui.pages.base import ToolPage, require_file
 from xlknife.ui.widgets import CSV_FILTER, Card, PathPicker, PickMode
 from xlknife.ui.worker import Job
@@ -43,7 +40,6 @@ class SplitPage(ToolPage):
 
         out = Card("Output")
         self.out_dir = PathPicker(PickMode.FOLDER)
-        self._suggest = OutputSuggester(self.out_dir)
         out.add_field("Output folder", self.out_dir)
 
         for w in (src, opts, out):
@@ -53,7 +49,7 @@ class SplitPage(ToolPage):
     def _csv_changed(self, *_: object) -> None:
         path = self.csv.path()
         if path and path.is_file():
-            self._suggest.suggest(path.parent)
+            self.out_dir.suggest(path.parent)
 
     def make_job(self) -> Job:
         src = require_file(self.csv.path(), "CSV file")
@@ -65,7 +61,3 @@ class SplitPage(ToolPage):
             mode=SplitMode.SHEETS if self.as_sheets.isChecked() else SplitMode.FILES,
         )
         return lambda progress: split_csv(src, out_dir, options, progress)
-
-    def describe_result(self, result: SplitResult) -> tuple[list[str], list[Path]]:
-        lines = [*result.summary_lines(), ""] + [f"  {p.name}" for p in result.outputs]
-        return lines, result.outputs

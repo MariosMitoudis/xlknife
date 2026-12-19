@@ -13,12 +13,13 @@ import pandas as pd
 from openpyxl import Workbook
 
 from xlknife.core.clean import CleanReport, ColumnType, clean_frame, infer_types
-from xlknife.core.excel import TEXT_FORMAT, autofit_columns, write_header
+from xlknife.core.excel import TEXT_FORMAT, autofit_columns, write_cell, write_header
 from xlknife.core.io import (
     EXCEL_MAX_ROWS,
     SUPPORTED_SUFFIXES,
     ProgressFn,
     XlknifeError,
+    check_output,
     list_sheets,
     noop_progress,
     read_table,
@@ -45,6 +46,10 @@ class MergeResult:
     duplicates_removed: int = 0
     skipped: list[tuple[Path, str]] = field(default_factory=list)
     clean_report: CleanReport | None = None
+
+    @property
+    def outputs(self) -> list[Path]:
+        return [self.output]
 
     def summary_lines(self) -> list[str]:
         lines = [
@@ -84,11 +89,10 @@ def merge_folder(
 ) -> MergeResult:
     options = options or MergeOptions()
     output = Path(output)
-    files = [
-        f for f in find_input_files(folder, options.recursive) if f.resolve() != output.resolve()
-    ]
+    files = find_input_files(folder, options.recursive)
     if not files:
         raise XlknifeError("No .xlsx, .xlsm or .csv files found in that folder.")
+    check_output(output, files)
 
     frames: list[pd.DataFrame] = []
     skipped: list[tuple[Path, str]] = []
@@ -103,8 +107,8 @@ def merge_folder(
         raise XlknifeError("None of the files could be read.")
 
     progress(65, "Combining")
+    # sort=False keeps columns in the order they are first seen across files.
     merged = pd.concat(frames, ignore_index=True, sort=False).fillna("")
-    merged = _order_columns(merged, frames)
 
     clean_report: CleanReport | None = None
     if options.clean:
@@ -151,31 +155,22 @@ def merge_folder(
 
 
 def _read_all(path: Path, root: Path, options: MergeOptions) -> list[pd.DataFrame]:
-    sheets: list[str | int] = list(list_sheets(path)) if options.all_sheets else [0]
-    if not sheets:  # CSV
-        sheets = [0]
+    sheets: list[str | int] = [0]
+    if options.all_sheets:
+        sheets = list(list_sheets(path)) or [0]  # CSVs have no sheets
     label = str(path.relative_to(root)) if options.recursive else path.name
     frames = []
     for sheet in sheets:
         df = read_table(path, sheet)
         if df.empty and len(df.columns) == 0:
             continue
-        if options.add_source_column:
+        # A file that already has these columns keeps its own values.
+        if options.add_source_column and SOURCE_COLUMN not in df.columns:
             df.insert(0, SOURCE_COLUMN, label)
-            if options.all_sheets and isinstance(sheet, str):
-                df.insert(1, SOURCE_SHEET_COLUMN, sheet)
+        if options.add_source_column and isinstance(sheet, str) and SOURCE_SHEET_COLUMN not in df:
+            df.insert(1, SOURCE_SHEET_COLUMN, sheet)
         frames.append(df)
     return frames
-
-
-def _order_columns(merged: pd.DataFrame, frames: list[pd.DataFrame]) -> pd.DataFrame:
-    """Keep columns in first-seen order across files (concat may reorder)."""
-    order: list[str] = []
-    for df in frames:
-        for col in df.columns:
-            if col not in order:
-                order.append(col)
-    return merged[order]
 
 
 def _write(
@@ -192,6 +187,7 @@ def _write(
 
     n_rows = len(next(iter(data.values()))) if data else 0
     formats = {
+        ColumnType.INTEGER: "0",  # General would show 12+ digit numbers as 1.2E+11
         ColumnType.DATE: "yyyy-mm-dd",
         ColumnType.DATETIME: "yyyy-mm-dd hh:mm:ss",
         ColumnType.TEXT: TEXT_FORMAT,
@@ -201,10 +197,7 @@ def _write(
             value = data[name][r]
             if value == "":
                 continue
-            cell = ws.cell(row=r + 2, column=c, value=value)
-            fmt = formats.get(types[name])
-            if fmt:
-                cell.number_format = fmt
+            write_cell(ws, r + 2, c, value, formats.get(types[name]))
 
     sample = [columns] + [[data[c][r] for c in columns] for r in range(min(n_rows, 500))]
     autofit_columns(ws, sample)

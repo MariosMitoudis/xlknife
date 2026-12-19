@@ -2,7 +2,15 @@ import datetime as dt
 
 import pytest
 
-from xlknife.core.io import XlknifeError, cell_to_text, read_headers, read_table, unique_path
+from xlknife.core.io import (
+    XlknifeError,
+    cell_to_text,
+    check_output,
+    list_sheets,
+    read_headers,
+    read_table,
+    unique_path,
+)
 
 
 @pytest.mark.parametrize(
@@ -66,3 +74,57 @@ def test_unique_path(tmp_path):
     assert unique_path(p) == p
     p.write_text("")
     assert unique_path(p).name == "out (2).xlsx"
+
+
+def test_ragged_csv_keeps_every_value(write_csv):
+    # pandas would silently turn the first value into the row index
+    path = write_csv("r.csv", "A,B\n1,2,3\n4\n")
+    df = read_table(path)
+    assert df.columns.tolist() == ["A", "B", "Column 3"]
+    assert df.values.tolist() == [["1", "2", "3"], ["4", "", ""]]
+
+
+def test_tsv_and_quoted_newlines(write_csv):
+    path = write_csv("t.tsv", 'A\tB\n"line1\nline2"\tx\n')
+    assert read_table(path).values.tolist() == [["line1\nline2", "x"]]
+
+
+def test_utf8_multibyte_char_at_sample_boundary(write_csv, tmp_path):
+    from xlknife.core.io import detect_encoding
+
+    path = tmp_path / "u.csv"
+    path.write_bytes(b"A\n" + "\u00e9".encode() * 10)
+    # cut the sample in the middle of a 2-byte character
+    assert detect_encoding(path, sample_bytes=4) == "utf-8-sig"
+
+
+def test_empty_files(write_csv, write_xlsx):
+    assert read_table(write_csv("e.csv", "")).empty
+    assert read_table(write_xlsx("e.xlsx", [])).empty
+
+
+def test_corrupt_excel_is_a_friendly_error(tmp_path):
+    bad = tmp_path / "bad.xlsx"
+    bad.write_text("not a zip")
+    with pytest.raises(XlknifeError, match="not a valid Excel file"):
+        read_table(bad)
+    with pytest.raises(XlknifeError):
+        list_sheets(bad)
+
+
+def test_missing_sheet(write_xlsx):
+    path = write_xlsx("s.xlsx", [["A"]])
+    with pytest.raises(XlknifeError, match="Sheet 'Nope' not found"):
+        read_table(path, "Nope")
+    assert read_table(path, "Sheet1").columns.tolist() == ["A"]
+
+
+def test_csv_headers(write_csv):
+    assert read_headers(write_csv("h.csv", "A;B;A\n1;2;3\n")) == ["A", "B", "A (2)"]
+
+
+def test_check_output_refuses_inputs(tmp_path):
+    a = tmp_path / "a.xlsx"
+    with pytest.raises(XlknifeError, match="overwrite"):
+        check_output(tmp_path / "." / "a.xlsx", [a])
+    check_output(tmp_path / "b.xlsx", [a])  # fine

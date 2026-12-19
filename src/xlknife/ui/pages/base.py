@@ -5,7 +5,9 @@ A concrete page only has to:
 1. build its option cards in :meth:`build_form`
 2. turn the form into a job in :meth:`make_job` (raise ``XlknifeError`` for
    invalid input)
-3. describe the result in :meth:`describe_result`
+
+The job must return a result with ``summary_lines()`` and ``outputs``, which
+every tool in :mod:`xlknife.core` does.
 """
 
 from __future__ import annotations
@@ -71,9 +73,6 @@ class ToolPage(QScrollArea):
     def make_job(self) -> Job:
         raise NotImplementedError
 
-    def describe_result(self, result: Any) -> tuple[list[str], list[Path]]:
-        raise NotImplementedError
-
     # -- lifecycle -------------------------------------------------------------
     @property
     def is_running(self) -> bool:
@@ -95,8 +94,8 @@ class ToolPage(QScrollArea):
         self._thread.start()
 
     def _on_success(self, result: Any) -> None:
-        lines, outputs = self.describe_result(result)
-        self.run_panel.succeed(lines, outputs)
+        saved = [f"Saved {p}" for p in result.outputs]
+        self.run_panel.succeed([*result.summary_lines(), "", *saved], result.outputs)
 
 
 # --------------------------------------------------------------------------- #
@@ -139,6 +138,16 @@ def selected_sheet(combo: QComboBox) -> str | int:
     return combo.currentText() if combo.isEnabled() and combo.currentText() else 0
 
 
+def headers_of(path: Path | None, sheet: str | int) -> list[str]:
+    """Header row of a file, or ``[]`` if it is missing or unreadable."""
+    if not path or not path.is_file():
+        return []
+    try:
+        return read_headers(path, sheet)
+    except Exception:  # half-typed paths and locked files are normal while editing
+        return []
+
+
 def fill_columns(
     combo: QComboBox, path: Path | None, sheet: str | int, empty_label: str | None = None
 ) -> list[str]:
@@ -146,12 +155,7 @@ def fill_columns(
     previous = combo.currentText()
     combo.blockSignals(True)
     combo.clear()
-    headers: list[str] = []
-    if path and path.is_file():
-        try:
-            headers = read_headers(path, sheet)
-        except Exception:
-            headers = []
+    headers = headers_of(path, sheet)
     if empty_label is not None:
         combo.addItem(empty_label, None)
     for h in headers:

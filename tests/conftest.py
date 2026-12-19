@@ -40,7 +40,7 @@ def write_xlsx(tmp_path: Path) -> WriteXlsx:
 def write_csv(tmp_path: Path) -> Callable[[str, str], Path]:
     def _write(name: str, text: str, encoding: str = "utf-8") -> Path:
         path = tmp_path / name
-        path.write_text(text, encoding=encoding)
+        path.write_bytes(text.encode(encoding))  # exact bytes, no \r\n translation
         return path
 
     return _write

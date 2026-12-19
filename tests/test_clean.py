@@ -3,7 +3,14 @@ import datetime as dt
 import pandas as pd
 import pytest
 
-from xlknife.core.clean import ColumnType, clean_frame, clean_text, guess_type, infer_column
+from xlknife.core.clean import (
+    CleanReport,
+    ColumnType,
+    clean_frame,
+    clean_text,
+    guess_type,
+    infer_column,
+)
 
 
 @pytest.mark.parametrize(
@@ -33,7 +40,12 @@ def test_clean_text(raw, expected):
         ("2024-01-05", ColumnType.DATE),
         ("2024-13-05", ColumnType.TEXT),
         ("2024-01-05 10:00:00", ColumnType.DATETIME),
-        ("true", ColumnType.BOOLEAN),
+        ("TRUE", ColumnType.BOOLEAN),
+        ("true", ColumnType.TEXT),  # would be shown as TRUE
+        ("-0", ColumnType.TEXT),  # would be shown as 0
+        ("2024-01-05T10:00:00", ColumnType.TEXT),  # would lose the T
+        ("1234.567890", ColumnType.TEXT),  # trailing zero
+        ("1234.5678901", ColumnType.TEXT),  # too long for General format
         ("hello", ColumnType.TEXT),
     ],
 )
@@ -73,3 +85,24 @@ def test_clean_frame_counts_changes():
     assert cleaned.columns.tolist() == ["Name"]
     assert cleaned["Name"].tolist() == ["a", "b"]
     assert changed == 1
+
+
+def test_empty_column_is_text():
+    values, report = infer_column(pd.Series(["", ""]), "e")
+    assert values == ["", ""]
+    assert report.applied is ColumnType.TEXT
+
+
+def test_boolean_column():
+    values, report = infer_column(pd.Series(["TRUE", "FALSE", ""]), "b")
+    assert values == [True, False, ""]
+    assert report.applied is ColumnType.BOOLEAN
+
+
+def test_summary_lines_explain_kept_text():
+    _, keep = infer_column(pd.Series(["1", "01"]), "code")
+    _, conv = infer_column(pd.Series(["1", "2"]), "n")
+    lines = CleanReport(columns=[keep, conv], cells_trimmed=3).summary_lines()
+    assert lines[0] == "Trimmed/cleaned 3 cells."
+    assert "code: kept as text" in lines[1]
+    assert lines[2].strip() == "n: integer"

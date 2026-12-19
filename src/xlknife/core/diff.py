@@ -31,9 +31,10 @@ from xlknife.core.excel import (
     FONT_REMOVED,
     TEXT_FORMAT,
     autofit_columns,
+    write_cell,
     write_header,
 )
-from xlknife.core.io import ProgressFn, XlknifeError, noop_progress, read_table
+from xlknife.core.io import ProgressFn, XlknifeError, check_output, noop_progress, read_table
 
 INFO_COLUMN = "Change Info"
 
@@ -86,6 +87,10 @@ class DiffResult:
     removed_columns: list[str]
     output: Path | None = None
 
+    @property
+    def outputs(self) -> list[Path]:
+        return [self.output] if self.output else []
+
     def count(self, status: RowStatus) -> int:
         return sum(1 for r in self.rows if r.status is status)
 
@@ -125,9 +130,7 @@ def compare_frames(old: pd.DataFrame, new: pd.DataFrame, options: DiffOptions) -
             value = value.casefold()
         return value
 
-    def row_values(row: pd.Series | None, source_cols: list[str]) -> list[str]:
-        if row is None:
-            return [""] * len(columns)
+    def row_values(row: pd.Series, source_cols: list[str]) -> list[str]:
         return [str(row[c]) if c in source_cols else "" for c in columns]
 
     def diff_pair(o: pd.Series, n: pd.Series, key: str) -> RowDiff:
@@ -149,11 +152,13 @@ def compare_frames(old: pd.DataFrame, new: pd.DataFrame, options: DiffOptions) -
         for name, frame in (("old", old), ("new", new)):
             if key not in frame.columns:
                 raise XlknifeError(f"Key column '{key}' not found in the {name} sheet.")
-            dupes = frame[key][frame[key].duplicated() & (frame[key] != "")]
+            # Checked after normalising, so "A" and "a" clash when case is ignored.
+            keys = frame[key].map(norm)
+            dupes = frame[key][keys.duplicated(keep=False)]
             if not dupes.empty:
-                sample = ", ".join(map(repr, dupes.unique()[:5]))
+                sample = ", ".join(repr(v) for v in dupes.unique()[:5])
                 raise XlknifeError(
-                    f"Key column '{key}' has duplicate values in the {name} sheet "
+                    f"Key column '{key}' has repeated or empty values in the {name} sheet "
                     f"({sample}). Pick a column that uniquely identifies each row."
                 )
         old_by_key = {norm(str(k)): r for k, (_, r) in zip(old[key], old.iterrows(), strict=True)}
@@ -191,6 +196,7 @@ def diff_files(
     progress: ProgressFn = noop_progress,
 ) -> DiffResult:
     options = options or DiffOptions()
+    check_output(output, [old_path, new_path])
     progress(5, "Reading old file")
     old = read_table(old_path, old_sheet)
     progress(25, "Reading new file")
@@ -236,8 +242,7 @@ def write_diff_report(result: DiffResult, output: Path, options: DiffOptions) ->
         if options.only_changes and row.status is RowStatus.UNCHANGED:
             continue
         for c, value in enumerate(row.values, start=1):
-            cell = ws.cell(row=excel_row, column=c, value=value or None)
-            cell.number_format = TEXT_FORMAT
+            cell = write_cell(ws, excel_row, c, value or None, TEXT_FORMAT)
             if row.status is RowStatus.ADDED:
                 cell.fill = FILL_ADDED
             elif row.status is RowStatus.REMOVED:
@@ -247,7 +252,7 @@ def write_diff_report(result: DiffResult, output: Path, options: DiffOptions) ->
             cell = ws.cell(row=excel_row, column=col_index[change.column])
             cell.fill = FILL_CHANGED
             cell.comment = Comment(f"Old value: {change.old or '(empty)'}", "xlknife")
-        ws.cell(row=excel_row, column=info_col, value=row.describe() or None)
+        write_cell(ws, excel_row, info_col, row.describe() or None)
         excel_row += 1
 
     autofit_columns(ws, [headers] + [[*r.values, r.describe()] for r in ordered[:500]])
@@ -266,8 +271,8 @@ def write_diff_report(result: DiffResult, output: Path, options: DiffOptions) ->
         ("Matched by", options.key_column or "row position"),
     ]
     for i, (k, v) in enumerate(rows, start=2):
-        summary.cell(row=i, column=1, value=k)
-        summary.cell(row=i, column=2, value=v)
+        write_cell(summary, i, 1, k)
+        write_cell(summary, i, 2, v)
     summary.cell(row=len(rows) + 3, column=1, value="Legend")
     for i, (label, fill) in enumerate(
         [("Changed cell", FILL_CHANGED), ("Added row", FILL_ADDED), ("Removed row", FILL_REMOVED)],

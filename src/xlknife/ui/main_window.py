@@ -16,14 +16,9 @@ from PyQt6.QtWidgets import (
 )
 
 from xlknife import __version__
+from xlknife.ui.pages import PAGES
 from xlknife.ui.pages.base import ToolPage
-from xlknife.ui.pages.diff_page import DiffPage
-from xlknife.ui.pages.match_page import MatchPage
-from xlknife.ui.pages.merge_page import MergePage
-from xlknife.ui.pages.split_page import SplitPage
 from xlknife.ui.theme import ASSETS
-
-PAGES: tuple[type[ToolPage], ...] = (DiffPage, MergePage, SplitPage, MatchPage)
 
 
 class MainWindow(QMainWindow):
