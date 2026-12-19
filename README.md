@@ -1,0 +1,96 @@
+# xlknife
+
+An offline, open-source toolkit for the spreadsheet chores that eat your afternoon.
+
+![Compare](docs/screenshots/compare.png)
+
+xlknife is a desktop app (Python + PyQt6) with four focused tools. It runs entirely on your
+machine: no accounts, no uploads, no telemetry.
+
+| Tool | What it does |
+|---|---|
+| **Compare** | Diff an old and a new version of a sheet. Changed cells are filled amber with the old value as a comment, added rows green, removed rows red, plus a `Change Info` column that spells out every edit. Rows can be paired by a key column (robust to sorting) or by position. |
+| **Merge** | Append every `.xlsx` / `.xlsm` / `.csv` in a folder into one workbook, aligning columns by header name. Optional text cleaning, lossless type detection and deduplication. A Power Query append without opening Power Query. |
+| **Split CSV** | Stream a CSV that is too big for Excel into Excel-sized parts, either as separate files or as worksheets in one file. Memory use stays flat for multi-GB inputs. |
+| **Match** | Fuzzy-match records between two datasets with [RapidFuzz](https://github.com/rapidfuzz/RapidFuzz). Each row gets a score, a runner-up, and a status (`Exact` / `Matched` / `Review` / `No match`), with ambiguous matches flagged for a human. |
+
+## Your data is not changed
+
+The design rule behind every tool: **values are read as text and written back as text**,
+unless you explicitly opt in to type conversion.
+
+- `021` stays `021`, `1.50` stays `1.50`, `1E5` stays `1E5`, `NA` stays `NA`.
+- Merge's *Clean* option guesses each column's type from its first value, then converts the
+  column **only if every value converts losslessly**. One `021` in an otherwise numeric
+  column keeps the whole column as text, and the log tells you which row caused it.
+- Numbers longer than 15 digits (IDs, card numbers) are never turned into numbers, because
+  Excel cannot store them exactly.
+
+## Install
+
+Requires Python 3.10+.
+
+```powershell
+git clone https://github.com/MariosMitoudis/xlknife.git
+cd xlknife
+python -m venv .venv
+.venv\Scripts\activate
+pip install -e .
+xlknife
+```
+
+`python -m xlknife` works too.
+
+## Screenshots
+
+| Merge | Match |
+|---|---|
+| ![Merge](docs/screenshots/merge.png) | ![Match](docs/screenshots/match.png) |
+
+## How it is built
+
+```
+src/xlknife/
+├── core/            # pure logic, no Qt imports, fully unit-tested
+│   ├── io.py        # string-preserving readers, encoding/delimiter sniffing
+│   ├── clean.py     # TRIM/CLEAN and lossless type inference
+│   ├── diff.py      # compare_frames() + styled report
+│   ├── merge.py     # folder append with column alignment
+│   ├── split.py     # streaming CSV -> xlsx (openpyxl write-only mode)
+│   ├── match.py     # RapidFuzz matching, scoring and review flags
+│   └── excel.py     # shared openpyxl styling
+└── ui/              # PyQt6 shell
+    ├── theme.py     # design tokens + one stylesheet
+    ├── worker.py    # QThread runner so the UI never blocks
+    ├── widgets.py   # PathPicker (drag & drop), Card, RunPanel
+    └── pages/       # one page per tool, all built on ToolPage
+```
+
+- **Separation of concerns.** Every tool is a plain function in `core` that takes paths and
+  an options dataclass and returns a result object. The UI only collects options, runs the
+  function on a worker thread and shows the result. The same functions can be used from a
+  script or notebook.
+- **Errors users can act on.** Expected problems raise `XlknifeError` with a plain-language
+  message ("Key column 'ID' has duplicate values in the new sheet ('17', '42')"). Unexpected
+  ones are caught at the thread boundary and shown with details instead of crashing.
+- **Tested.** Core modules have unit tests for the edge cases that matter (leading zeros,
+  encodings, duplicate keys, ambiguous matches); the UI has pytest-qt smoke tests that drive
+  a page end to end.
+
+## Development
+
+```powershell
+pip install -e ".[dev]"
+pytest                    # tests
+pytest --cov              # with coverage of core/
+ruff check . ; ruff format --check .
+mypy
+python scripts/screenshots.py   # regenerate docs/screenshots
+```
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the branch, commit and release workflow, and
+[CHANGELOG.md](CHANGELOG.md) for what changed in each version.
+
+## License
+
+[MIT](LICENSE)

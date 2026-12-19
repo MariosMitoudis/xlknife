@@ -1,0 +1,84 @@
+[build-system]
+requires = ["hatchling>=1.21"]
+build-backend = "hatchling.build"
+
+[project]
+name = "xlknife"
+dynamic = ["version"]
+description = "An offline, open-source toolkit for managing spreadsheet data."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+authors = [{ name = "Marios Mitoudis" }]
+keywords = ["excel", "csv", "spreadsheet", "diff", "merge", "fuzzy-matching", "pyqt6"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Environment :: X11 Applications :: Qt",
+    "Intended Audience :: End Users/Desktop",
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Office/Business :: Financial :: Spreadsheet",
+]
+dependencies = [
+    "PyQt6>=6.6",
+    "numpy>=1.24",
+    "pandas>=2.1",
+    "openpyxl>=3.1",
+    "rapidfuzz>=3.6",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "pytest-cov>=5",
+    "pytest-qt>=4.4",
+    "ruff>=0.6",
+    "mypy>=1.10",
+    "pandas-stubs",
+]
+
+[project.gui-scripts]
+xlknife = "xlknife.app:main"
+
+[project.urls]
+Homepage = "https://github.com/MariosMitoudis/xlknife"
+Changelog = "https://github.com/MariosMitoudis/xlknife/blob/main/CHANGELOG.md"
+Issues = "https://github.com/MariosMitoudis/xlknife/issues"
+
+[tool.hatch.version]
+path = "src/xlknife/__init__.py"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/xlknife"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra --strict-markers"
+qt_api = "pyqt6"
+
+[tool.coverage.run]
+source = ["xlknife"]
+omit = ["src/xlknife/ui/*", "src/xlknife/app.py", "src/xlknife/__main__.py"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF", "N"]
+ignore = ["N802"]  # Qt overrides use camelCase (e.g. dragEnterEvent)
+
+[tool.mypy]
+python_version = "3.10"
+packages = ["xlknife"]
+mypy_path = "src"
+ignore_missing_imports = true
+warn_unused_ignores = true
+
+[[tool.mypy.overrides]]
+# PyQt6's stubs declare pyqtSignal(*types, name=, revision=, arguments=) with
+# required keyword-only args, which flags every ordinary signal declaration.
+module = ["xlknife.ui.*"]
+disable_error_code = ["call-arg"]
