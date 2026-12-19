@@ -41,6 +41,13 @@ class XlknifeError(Exception):
     """A user-facing error with a message safe to show in the UI."""
 
 
+class CancelledError(XlknifeError):
+    """Raised from a progress callback to stop a tool early."""
+
+    def __init__(self) -> None:
+        super().__init__("Cancelled. Any files already saved were kept.")
+
+
 # --------------------------------------------------------------------------- #
 # CSV
 # --------------------------------------------------------------------------- #
@@ -200,6 +207,22 @@ def dedupe_headers(headers: Iterable[str]) -> list[str]:
             seen[name] = 1
         out.append(name)
     return out
+
+
+def find_files(folder: Path, suffixes: Iterable[str], recursive: bool = False) -> list[Path]:
+    """Files in ``folder`` with one of ``suffixes``, sorted by path.
+
+    Office lock files (``~$Book1.xlsx``) are ignored.
+    """
+    folder = Path(folder)
+    if not folder.is_dir():
+        raise XlknifeError(f"Not a folder: {folder}")
+    wanted = {s.lower() for s in suffixes}
+    return sorted(
+        p
+        for p in folder.glob("**/*" if recursive else "*")
+        if p.is_file() and p.suffix.lower() in wanted and not p.name.startswith("~$")
+    )
 
 
 def check_output(output: Path, inputs: Iterable[Path]) -> None:

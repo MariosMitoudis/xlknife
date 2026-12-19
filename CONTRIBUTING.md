@@ -24,8 +24,10 @@ A tool is three small pieces. Copy an existing one (`split` is the shortest) and
    (validate the form, return `lambda progress: <entry function>(..., progress)`).
    Append the class to `PAGES` in `src/xlknife/ui/pages/__init__.py`.
 
-The sidebar entry, `Ctrl+N` shortcut, background thread, progress bar, error display and
-"Open result" buttons all come for free. `tests/test_ui.py` checks every registered page.
+The sidebar entry, `Ctrl+N` shortcut, background thread, progress bar, Cancel button, error
+display and "Open result" buttons all come for free. Cancel works by raising from the
+`progress` callback, so call it regularly in long loops, and don't swallow `XlknifeError`
+in a per-file `except`. `tests/test_ui.py` checks every registered page.
 
 ## Workflow
 

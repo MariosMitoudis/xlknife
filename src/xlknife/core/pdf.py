@@ -1,0 +1,442 @@
+"""Turn a folder of PDFs into one Excel sheet.
+
+Every page is reduced to the same thing: **words with positions**. A page with a
+text layer gives them directly (pdfplumber); a scanned page is rendered
+(pypdfium2) and read with OCR. One layout step then turns words into lines,
+cells and columns, which is why the tool does not care what kind of PDF it gets.
+
+The user picks one mode per run, so every file in the folder lands in the same
+columns:
+
+* **Tables**: every table row, with columns aligned by header across files
+* **Fields**: one row per file, one column per ``Label: value`` pair
+* **Text**: one row per line
+
+OCR text is never presented as certain: every row from a scanned page carries
+its lowest OCR confidence, and doubtful cells are highlighted for review.
+See ``docs/design/pdf-to-excel.md`` for the research behind these choices.
+"""
+
+from __future__ import annotations
+
+import re
+import statistics
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass, field
+from enum import Enum
+from pathlib import Path
+
+import numpy as np
+import pdfplumber
+import pypdfium2 as pdfium
+from openpyxl import Workbook
+
+from xlknife.core.excel import (
+    FILL_REVIEW,
+    TEXT_FORMAT,
+    autofit_columns,
+    write_cell,
+    write_header,
+)
+from xlknife.core.io import (
+    EXCEL_MAX_ROWS,
+    ProgressFn,
+    XlknifeError,
+    check_output,
+    dedupe_headers,
+    find_files,
+    noop_progress,
+)
+from xlknife.core.ocr import OcrEngine, OcrLanguage, Word, ocr_available
+
+# 2x misread 2 of 60 table rows in testing, 3x read all of them correctly.
+RENDER_SCALE = 3.0
+
+SOURCE_COLUMN = "Source File"
+PAGE_COLUMN = "Page"
+CONFIDENCE_COLUMN = "OCR Confidence"
+
+
+class PdfMode(str, Enum):
+    TABLES = "Tables"
+    FIELDS = "Fields"
+    TEXT = "Text"
+
+
+@dataclass(frozen=True)
+class PdfOptions:
+    mode: PdfMode = PdfMode.TABLES
+    recursive: bool = False
+    ocr_language: OcrLanguage = OcrLanguage.LATIN
+    review_below: float = 0.90  # OCR confidence under which a cell is highlighted
+
+
+@dataclass(frozen=True)
+class Cell:
+    text: str
+    confidence: float | None = None  # None: read from a text layer, so certain
+
+
+Row = list[Cell]
+
+
+@dataclass
+class PdfResult:
+    output: Path
+    files_read: int = 0
+    pages_read: int = 0
+    ocr_pages: int = 0
+    rows_written: int = 0
+    cells_to_review: int = 0
+    pages_needing_ocr: int = 0
+    skipped: list[tuple[Path, str]] = field(default_factory=list)
+
+    @property
+    def outputs(self) -> list[Path]:
+        return [self.output]
+
+    def summary_lines(self) -> list[str]:
+        lines = [
+            f"Read {self.files_read} PDF(s), {self.pages_read} page(s)",
+            f"{self.rows_written:,} rows written",
+        ]
+        if self.ocr_pages:
+            lines.append(f"{self.ocr_pages} scanned page(s) read with OCR")
+        if self.cells_to_review:
+            lines.append(f"{self.cells_to_review:,} low-confidence cell(s) highlighted for review")
+        if self.pages_needing_ocr:
+            lines.append(
+                f"{self.pages_needing_ocr} scanned page(s) skipped: install OCR with "
+                "pip install xlknife[ocr]"
+            )
+        lines += [f"Skipped {path.name}: {why}" for path, why in self.skipped]
+        return lines
+
+
+# --------------------------------------------------------------------------- #
+# Layout: words -> lines -> cells -> columns. Pure functions, no PDF needed.
+# --------------------------------------------------------------------------- #
+def group_lines(words: list[Word]) -> list[list[Word]]:
+    """Group words into lines by vertical position, each sorted left to right."""
+    if not words:
+        return []
+    tolerance = 0.5 * statistics.median(w.bottom - w.top for w in words)
+    lines: list[list[Word]] = []
+    centre = 0.0
+    for word in sorted(words, key=lambda w: (w.top + w.bottom) / 2):
+        middle = (word.top + word.bottom) / 2
+        if lines and abs(middle - centre) <= tolerance:
+            lines[-1].append(word)
+            centre += (middle - centre) / len(lines[-1])  # running mean of the line
+        else:
+            lines.append([word])
+            centre = middle
+    return [sorted(line, key=lambda w: w.x0) for line in lines]
+
+
+@dataclass(frozen=True)
+class _Span:
+    x0: float
+    x1: float
+    cell: Cell
+
+
+def _cells(line: list[Word]) -> list[_Span]:
+    """Join words closer than half a text height into one cell.
+
+    A space is about 0.3 of the text height; table columns are further apart.
+    """
+    gap = 0.5 * statistics.median(w.bottom - w.top for w in line)
+    spans: list[_Span] = []
+    for w in line:
+        if spans and w.x0 - spans[-1].x1 < gap:
+            prev = spans[-1]
+            spans[-1] = _Span(
+                prev.x0, w.x1, Cell(f"{prev.cell.text} {w.text}", _min(prev.cell, w.confidence))
+            )
+        else:
+            spans.append(_Span(w.x0, w.x1, Cell(w.text, w.confidence)))
+    return spans
+
+
+def _min(cell: Cell, confidence: float | None) -> float | None:
+    known = [c for c in (cell.confidence, confidence) if c is not None]
+    return min(known) if known else None
+
+
+def words_to_table(words: list[Word]) -> list[Row]:
+    """Rebuild a table from positioned words; the first row is the header.
+
+    The most common number of cells per line is taken as the column count, and
+    lines with exactly that many cells fix where each column starts and ends.
+    """
+    lines = [_cells(line) for line in group_lines(words)]
+    counts = [len(spans) for spans in lines if len(spans) >= 2]
+    if not counts:
+        return []
+    # Ties go to the wider count: merged OCR boxes only ever make a line look narrower.
+    width = max(counts, key=lambda n: (counts.count(n), n))
+    reference = [spans for spans in lines if len(spans) == width]
+    lefts = [statistics.median(s[i].x0 for s in reference) for i in range(width)]
+    rights = [statistics.median(s[i].x1 for s in reference) for i in range(width)]
+    bounds = [(rights[i] + lefts[i + 1]) / 2 for i in range(width - 1)]
+
+    # Lone boxes (titles, notes) are left alone; only table lines are split.
+    lines = [
+        [piece for span in spans for piece in _split(span, bounds)] if len(spans) >= 2 else spans
+        for spans in lines
+    ]
+    first = next(i for i, spans in enumerate(lines) if len(spans) >= width)
+    rows: list[Row] = []
+    for spans in lines[first:]:
+        # shortcut: lines with fewer than 2 cells (page numbers, notes) are dropped,
+        # which also drops genuine one-value rows; revisit if users report it.
+        if len(spans) < 2:
+            continue
+        row = [Cell("")] * width
+        for span in spans:
+            col = sum((span.x0 + span.x1) / 2 > b for b in bounds)
+            old = row[col]
+            text = f"{old.text} {span.cell.text}".strip()
+            row[col] = Cell(
+                text, _min(old, span.cell.confidence) if old.text else span.cell.confidence
+            )
+        rows.append(row)
+    return rows
+
+
+def _split(span: _Span, bounds: list[float]) -> list[_Span]:
+    """Split a cell that crosses a column boundary back into its words.
+
+    OCR often returns neighbouring words as one box ("Code Item"). Each word's
+    position is estimated from its share of the characters.
+    """
+    crosses = any(span.x0 < b < span.x1 for b in bounds)
+    words = span.cell.text.split(" ")
+    if not crosses or len(words) == 1:
+        return [span]
+    per_char = (span.x1 - span.x0) / len(span.cell.text)
+    pieces, start = [], 0
+    for word in words:
+        x0 = span.x0 + start * per_char
+        pieces.append(_Span(x0, x0 + len(word) * per_char, Cell(word, span.cell.confidence)))
+        start += len(word) + 1
+    return pieces
+
+
+# A colon between two digits is a time or ratio ("10:30"), not a label.
+_FIELD_RE = re.compile(r"^\s*(?P<label>[^:]{1,60}?)\s*(?:(?<!\d):|:(?!\d))\s*(?P<value>.*\S)\s*$")
+
+
+def parse_fields(lines: list[Row]) -> dict[str, Cell]:
+    """``Label: value`` pairs from lines of text. Repeated labels get ``(2)``."""
+    fields: dict[str, Cell] = {}
+    for line in lines:
+        text = " ".join(c.text for c in line)
+        match = _FIELD_RE.match(text)
+        # A label needs a letter, so "2026: 5" is not a field.
+        if not match or not re.search(r"[^\W\d_]", match["label"]):
+            continue
+        confidence = min((c.confidence for c in line if c.confidence is not None), default=None)
+        label = dedupe_headers([*fields, match["label"]])[-1]
+        fields[label] = Cell(match["value"], confidence)
+    return fields
+
+
+# --------------------------------------------------------------------------- #
+# Reading PDFs
+# --------------------------------------------------------------------------- #
+@dataclass
+class _Page:
+    number: int
+    words: list[Word]
+    ruled_tables: list[Row]  # rows of ruled tables found in the text layer
+    scanned: bool
+
+
+class _Reader:
+    """Yields every page of a PDF as words, running OCR where there is no text."""
+
+    def __init__(self, options: PdfOptions, result: PdfResult) -> None:
+        self.options, self.result = options, result
+        self._engine: OcrEngine | None = None
+
+    def _ocr(self) -> OcrEngine | None:
+        if self._engine is None and ocr_available():
+            self._engine = OcrEngine(self.options.ocr_language)
+        return self._engine
+
+    def pages(self, path: Path, on_page: Callable[[int, int], None]) -> Iterator[_Page]:
+        with pdfplumber.open(path) as pdf:
+            total = len(pdf.pages)
+            rendered: pdfium.PdfDocument | None = None
+            try:
+                for i, page in enumerate(pdf.pages):
+                    on_page(i, total)
+                    if page.chars:
+                        yield self._text_page(page, i + 1)
+                        continue
+                    engine = self._ocr()
+                    if engine is None:
+                        self.result.pages_needing_ocr += 1
+                        continue
+                    rendered = rendered or pdfium.PdfDocument(str(path))
+                    image = rendered[i].render(scale=RENDER_SCALE).to_pil().convert("RGB")
+                    self.result.ocr_pages += 1
+                    yield _Page(i + 1, engine.read(np.asarray(image), RENDER_SCALE), [], True)
+            finally:
+                if rendered is not None:
+                    rendered.close()
+
+    def _text_page(self, page: pdfplumber.page.Page, number: int) -> _Page:
+        words = [
+            Word(w["x0"], w["x1"], w["top"], w["bottom"], w["text"]) for w in page.extract_words()
+        ]
+        ruled: list[Row] = []
+        if self.options.mode is PdfMode.TABLES:
+            for table in page.extract_tables():
+                if len(table) >= 2 and len(table[0]) >= 2:
+                    ruled += [[Cell((c or "").strip()) for c in row] for row in table]
+        return _Page(number, words, ruled, False)
+
+
+# --------------------------------------------------------------------------- #
+# Modes: pages of one file -> records (column -> cell)
+# --------------------------------------------------------------------------- #
+Record = dict[str, Cell]
+
+
+def _table_records(pages: Iterator[_Page]) -> Iterator[Record]:
+    header: list[str] | None = None
+    for page in pages:
+        rows = page.ruled_tables or words_to_table(page.words)
+        if not rows:
+            continue
+        first = [c.text for c in rows[0]]
+        if header is None or (first != header and len(first) != len(header)):
+            header, rows = dedupe_headers(first), rows[1:]  # a new table starts
+        elif first == header:
+            rows = rows[1:]  # header repeated at the top of the page
+        for row in rows:
+            if [c.text for c in row] == header:
+                continue  # repeated header inside a ruled table
+            yield {PAGE_COLUMN: Cell(str(page.number)), **dict(zip(header, row, strict=False))}
+
+
+def _field_records(pages: Iterator[_Page]) -> Iterator[Record]:
+    lines: list[Row] = []
+    numbers: list[int] = []
+    for page in pages:
+        numbers.append(page.number)
+        lines += [[c.cell for c in _cells(line)] for line in group_lines(page.words)]
+    fields = parse_fields(lines)
+    if numbers:
+        yield {
+            PAGE_COLUMN: Cell(f"{numbers[0]}-{numbers[-1]}" if len(numbers) > 1 else "1"),
+            **fields,
+        }
+
+
+def _text_records(pages: Iterator[_Page]) -> Iterator[Record]:
+    for page in pages:
+        for n, line in enumerate(group_lines(page.words), start=1):
+            confidence = min((w.confidence for w in line if w.confidence is not None), default=None)
+            text = " ".join(c.cell.text for c in _cells(line))
+            yield {
+                PAGE_COLUMN: Cell(str(page.number)),
+                "Line": Cell(str(n)),
+                "Text": Cell(text, confidence),
+            }
+
+
+_MODES = {
+    PdfMode.TABLES: _table_records,
+    PdfMode.FIELDS: _field_records,
+    PdfMode.TEXT: _text_records,
+}
+
+
+# --------------------------------------------------------------------------- #
+# Entry point
+# --------------------------------------------------------------------------- #
+def pdf_to_excel(
+    folder: Path,
+    output: Path,
+    options: PdfOptions | None = None,
+    progress: ProgressFn = noop_progress,
+) -> PdfResult:
+    options = options or PdfOptions()
+    output = Path(output)
+    files = find_files(folder, {".pdf"}, options.recursive)
+    if not files:
+        raise XlknifeError("No PDF files found in that folder.")
+    check_output(output, files)
+
+    result = PdfResult(output)
+    reader = _Reader(options, result)
+    records: list[Record] = []
+    for i, path in enumerate(files):
+        label = str(path.relative_to(folder)) if options.recursive else path.name
+
+        def on_page(page: int, total: int, i: int = i, name: str = path.name) -> None:
+            progress(
+                int(95 * (i + page / max(total, 1)) / len(files)),
+                f"{name}: page {page + 1} of {total}",
+            )
+
+        try:
+            found = list(_MODES[options.mode](reader.pages(path, on_page)))
+        except XlknifeError:
+            raise
+        except Exception as exc:  # one unreadable PDF should not sink the batch
+            result.skipped.append((path, _describe(exc)))
+            continue
+        result.files_read += 1
+        result.pages_read += len({r[PAGE_COLUMN].text for r in found}) if found else 0
+        records += [{SOURCE_COLUMN: Cell(label), **r} for r in found]
+
+    if len(records) + 1 > EXCEL_MAX_ROWS:
+        raise XlknifeError(f"{len(records):,} rows is more than Excel's limit.")
+    progress(96, "Writing workbook")
+    _write(output, records, options, result)
+    result.rows_written = len(records)
+    progress(100, "Done")
+    return result
+
+
+def _describe(exc: Exception) -> str:
+    name = type(exc).__name__
+    if "password" in f"{name} {exc!r}".lower():  # pdfplumber wraps pdfminer's error
+        return "password-protected"
+    return str(exc) or name
+
+
+def _write(output: Path, records: list[Record], options: PdfOptions, result: PdfResult) -> None:
+    columns: list[str] = []
+    for record in records:
+        columns += [c for c in record if c not in columns]
+    has_ocr = any(cell.confidence is not None for r in records for cell in r.values())
+    headers = columns + ([CONFIDENCE_COLUMN] if has_ocr else [])
+
+    wb = Workbook()
+    ws = wb.active
+    assert ws is not None
+    ws.title = "PDF Data"
+    write_header(ws, headers)
+    for r, record in enumerate(records, start=2):
+        for c, name in enumerate(columns, start=1):
+            cell = record.get(name, Cell(""))
+            target = write_cell(ws, r, c, cell.text or None, TEXT_FORMAT)
+            if cell.confidence is not None and cell.confidence < options.review_below:
+                target.fill = FILL_REVIEW
+                result.cells_to_review += 1
+        scores = [cell.confidence for cell in record.values() if cell.confidence is not None]
+        if scores:
+            write_cell(ws, r, len(headers), round(min(scores), 3))
+
+    autofit_columns(
+        ws, [headers] + [[r.get(c, Cell("")).text for c in columns] for r in records[:300]]
+    )
+    ws.auto_filter.ref = ws.dimensions
+    output.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(output)

@@ -62,6 +62,7 @@ class ToolPage(QScrollArea):
 
         self.run_panel = RunPanel(self.run_label)
         self.run_panel.run_clicked.connect(self._run)
+        self.run_panel.cancel_clicked.connect(self.cancel)
         self.body.addWidget(self.run_panel)
         self.body.addStretch(1)
         self.setWidget(inner)
@@ -92,6 +93,10 @@ class ToolPage(QScrollArea):
         self._thread.succeeded.connect(self._on_success)
         self._thread.failed.connect(self.run_panel.fail)
         self._thread.start()
+
+    def cancel(self) -> None:
+        if self._thread is not None:
+            self._thread.cancel()
 
     def _on_success(self, result: Any) -> None:
         saved = [f"Saved {p}" for p in result.outputs]

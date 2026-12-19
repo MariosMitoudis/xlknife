@@ -8,7 +8,7 @@ from typing import Any
 
 from PyQt6.QtCore import QObject, QThread, pyqtSignal
 
-from xlknife.core.io import ProgressFn, XlknifeError
+from xlknife.core.io import CancelledError, ProgressFn, XlknifeError
 
 Job = Callable[[ProgressFn], Any]
 """A tool invocation that accepts a progress callback and returns a result."""
@@ -22,10 +22,17 @@ class _Runner(QObject):
     def __init__(self, job: Job) -> None:
         super().__init__()
         self._job = job
+        self.cancel_requested = False
+
+    def _progress(self, pct: int, msg: str) -> None:
+        # Tools report progress often, so this is where a cancel takes effect.
+        if self.cancel_requested:
+            raise CancelledError
+        self.progress.emit(pct, msg)
 
     def run(self) -> None:
         try:
-            result = self._job(lambda pct, msg: self.progress.emit(pct, msg))
+            result = self._job(self._progress)
         except XlknifeError as exc:
             self.failed.emit(str(exc), "")
         except PermissionError as exc:
@@ -55,3 +62,7 @@ class JobThread(QThread):
 
     def run(self) -> None:
         self._runner.run()
+
+    def cancel(self) -> None:
+        """Stop at the tool's next progress report."""
+        self._runner.cancel_requested = True
