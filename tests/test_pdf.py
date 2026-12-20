@@ -1,3 +1,4 @@
+import shutil
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,8 @@ from xlknife.core.pdf import (
     pdf_to_excel,
     words_to_table,
 )
+
+WORD = Path(__file__).parent / "fixtures" / "word"  # real PDFs from Word, see README there
 
 ROWS = [["Code", "Item", "Qty"]] + [
     [f"{i:04d}", f"Widget model {i}", str(i % 7)] for i in range(1, 61)
@@ -89,8 +92,8 @@ def test_ruled_table_over_two_pages_keeps_every_value(write_pdf, tmp_path):
     write_pdf("in/stock.pdf", ["Stock report"], ROWS)
     result = pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx")
     assert sheet(tmp_path / "out.xlsx") == [
-        ("PDF ID", "Source File", "Pages", "Signatures", "Tables"),
-        ("PDF-0001", "stock.pdf", "2", None, "1"),
+        ("PDF ID", "Source File", "Pages", "Signatures", "Tables", "Table Pages"),
+        ("PDF-0001", "stock.pdf", "2", None, "1", "Table 1 (p. 1-2)"),
     ]
     data = sheet(tmp_path / "out.xlsx", "Table 1")
     assert data[0] == ("PDF ID", "Source File", "Page", "Code", "Item", "Qty")
@@ -208,6 +211,90 @@ def test_same_name_in_two_subfolders_gets_two_ids(write_pdf, tmp_path):
         ("PDF-0001", str(Path("2025") / "a.pdf")),
         ("PDF-0002", str(Path("2026") / "a.pdf")),
     ]
+
+
+# -- tables exported by Word (tests/fixtures/word) ---------------------------- #
+def read_word(tmp_path: Path, name: str) -> Path:
+    (tmp_path / "in").mkdir()
+    shutil.copy(WORD / name, tmp_path / "in")
+    pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx")
+    return tmp_path / "out.xlsx"
+
+
+@pytest.mark.parametrize(
+    ("name", "prefix", "header"),
+    [
+        ("repeat.pdf", "A", ("Code", "Item", "Qty")),
+        ("empty_dup_header.pdf", "B", ("Column 1", "Qty", "Qty (2)")),
+        ("two_header_rows.pdf", "C", ("Code (id)", "Item (name)", "Qty (pcs)")),
+    ],
+)
+def test_word_table_over_four_pages_keeps_each_row_once(tmp_path, name, prefix, header):
+    out = read_word(tmp_path, name)
+    data = sheet(out, "Table 1")
+    assert data[0][3:] == header
+    assert [r[3] for r in data[1:]] == [f"{prefix}{i:03d}" for i in range(1, 91)]
+    assert sheet(out)[1][4:] == ("1", "Table 1 (p. 1-4)")
+
+
+def test_word_new_table_on_next_page_is_not_joined_to_the_last(tmp_path):
+    out = read_word(tmp_path, "new_table_same_width.pdf")
+    assert sheet(out)[1][4:] == ("2", "Table 1 (p. 1); Table 2 (p. 2)")
+    assert [r[3] for r in sheet(out, "Table 1")[1:]] == [f"D{i:03d}" for i in range(1, 6)]
+    assert [r[3:] for r in sheet(out, "Table 2")] == [
+        ("Month", "Revenue", "Profit"),
+        ("Jan", "100", "10"),
+        ("Feb", "200", "20"),
+    ]
+
+
+def test_word_row_broken_across_pages_is_joined_back(tmp_path):
+    out = read_word(tmp_path, "row_breaks.pdf")
+    rows = [r[3:] for r in sheet(out, "Table 1")[1:]]
+    words = " ".join(f"word{i}" for i in range(1, 61))
+    assert [r[0] for r in rows] == [f"E{i:03d}" for i in range(1, 26)]
+    for i, (_, notes, qty) in enumerate(rows, start=1):
+        # Word wraps the text inside the cell; the words and their order must all survive.
+        assert " ".join(notes.split()) == f"Start {i} {words} end {i}"
+        assert qty == str(i)
+
+
+def test_word_merged_empty_and_multiline_cells(tmp_path):
+    out = read_word(tmp_path, "merged_empty_multiline.pdf")
+    assert [r[3:] for r in sheet(out, "Table 1")[1:]] == [
+        ("F001", "Item 1", "1"),
+        ("F002", "First line\nSecond line", "2"),
+        ("F003", "Item 3", None),
+        ("F004", "Merged across Item and Qty", None),
+        ("F005", "Item 5", "5"),
+        ("F006", "Item 6", "6"),
+    ]
+
+
+def test_grouped_rows_with_a_blank_first_column_are_not_joined(write_pdf, tmp_path):
+    # Reports often leave a repeated category blank; such rows are not broken rows.
+    rows = [["Group", "Item", "Qty"]] + [
+        ["Chairs" if i % 10 == 1 else "", f"Item {i}", str(i)] for i in range(1, 61)
+    ]
+    write_pdf("in/grouped.pdf", table=rows)
+    pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx")
+    assert [r[4] for r in sheet(tmp_path / "out.xlsx", "Table 1")[1:]] == [
+        f"Item {i}" for i in range(1, 61)
+    ]
+
+
+def test_blank_pages_are_not_sent_to_ocr(tmp_path):
+    from reportlab.pdfgen import canvas
+
+    (tmp_path / "in").mkdir()
+    pdf = canvas.Canvas(str(tmp_path / "in" / "a.pdf"))
+    pdf.drawString(72, 720, "Total: 5")
+    pdf.showPage()
+    pdf.showPage()  # an empty page
+    pdf.save()
+    result = pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx")
+    assert result.ocr_pages == 0 and result.pages_needing_ocr == 0
+    assert result.pages_read == 2
 
 
 # -- scanned pages ------------------------------------------------------------- #
