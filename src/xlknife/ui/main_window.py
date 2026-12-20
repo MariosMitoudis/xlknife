@@ -79,10 +79,6 @@ class MainWindow(QMainWindow):
             first.setChecked(True)
 
         col.addStretch(1)
-        footer = QLabel("Offline. Your files never\nleave this computer.")
-        footer.setObjectName("SidebarFooter")
-        footer.setContentsMargins(10, 0, 0, 0)
-        col.addWidget(footer)
         return bar
 
     def closeEvent(self, event: QCloseEvent | None) -> None:
