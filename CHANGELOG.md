@@ -7,6 +7,8 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-20
+
 ### Added
 
 - PDF to Excel reads several things in one run: the mode list is now four checkboxes
@@ -76,5 +78,6 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - PyQt6 desktop UI with drag-and-drop file pickers, background processing, progress
   reporting and keyboard shortcuts (`Ctrl+1`..`Ctrl+4`).
 
-[Unreleased]: https://github.com/MariosMitoudis/xlknife/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/MariosMitoudis/xlknife/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/MariosMitoudis/xlknife/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/MariosMitoudis/xlknife/releases/tag/v0.1.0
