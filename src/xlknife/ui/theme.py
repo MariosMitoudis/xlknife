@@ -66,7 +66,6 @@ QFrame#Sidebar {{
 }}
 QLabel#Wordmark {{ font-size: 15pt; font-weight: 600; letter-spacing: -0.3px; }}
 QLabel#Version {{ color: {P.text_faint}; font-size: 9pt; }}
-QLabel#SidebarFooter {{ color: {P.text_faint}; font-size: 8.5pt; }}
 
 QPushButton#NavButton {{
     text-align: left;
