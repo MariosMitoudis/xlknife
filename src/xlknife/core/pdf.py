@@ -142,14 +142,16 @@ class _Span:
 
 
 def _cells(line: list[Word]) -> list[_Span]:
-    """Join words closer than half a text height into one cell.
+    """Join text-layer words closer than half a text height into one cell.
 
     A space is about 0.3 of the text height; table columns are further apart.
+    OCR boxes are never joined: OCR already groups a phrase into one box, and
+    its padded boxes make neighbouring columns look closer than they are.
     """
     gap = 0.5 * statistics.median(w.bottom - w.top for w in line)
     spans: list[_Span] = []
     for w in line:
-        if spans and w.x0 - spans[-1].x1 < gap:
+        if spans and w.confidence is None and w.x0 - spans[-1].x1 < gap:
             prev = spans[-1]
             spans[-1] = _Span(
                 prev.x0, w.x1, Cell(f"{prev.cell.text} {w.text}", _min(prev.cell, w.confidence))
