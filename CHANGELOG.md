@@ -9,10 +9,17 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
+- PDF to Excel reads several things in one run: the mode list is now four checkboxes
+  (Tables, Labels and values, All text, Template boxes). Ticking Template boxes opens
+  the box-drawing window, which can also load a saved template. When two modes bring a
+  column of the same name, the second becomes `Name (2)`.
+- Zoom in the template window: **-**, **+** and **Fit width** buttons, Ctrl + mouse wheel,
+  Ctrl+plus and Ctrl+minus. The page is rendered twice as fine, so it stays sharp.
+- `scripts/build_exe.ps1` builds a one-file Windows `xlknife.exe` with OCR included.
 - **PDF to Excel** tool: reads a folder of PDFs into one workbook. The `PDFs` sheet has
   one row per file with a generated `PDF ID` key, its page count and its digital
-  signatures (signer, time, reason, location; not verified). One mode per run adds the
-  rest: Tables (each kind of table on its own sheet, the same table from many files on
+  signatures (signer, time, reason, location; not verified). Any mix of modes adds the
+  rest, from one read of each PDF (OCR included): Tables (each kind of table on its own sheet, the same table from many files on
   one sheet), Fields (`Label: value` pairs as columns) or Text (every line). Detail rows
   carry the `PDF ID` and page, so sheets join back to their file. Digital and scanned
   PDFs both work; ruled and borderless tables are rebuilt from word positions. A table

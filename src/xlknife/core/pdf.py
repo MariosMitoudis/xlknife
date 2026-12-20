@@ -7,7 +7,8 @@ cells and columns, which is why the tool does not care what kind of PDF it gets.
 
 The ``PDFs`` sheet has exactly one row per file, keyed by a generated
 ``PDF ID`` (file names can repeat across subfolders), with its page count and
-digital signatures. The user picks one mode per run for the rest:
+digital signatures. The user picks any mix of modes for the rest; each PDF is
+read once, OCR included, and every chosen mode reads the same pages:
 
 * **Tables**: each distinct table header gets its own sheet (``Table 1``...),
   every row keyed by ``PDF ID``; the same table from many files shares a sheet
@@ -90,11 +91,14 @@ class PdfMode(str, Enum):
 
 @dataclass(frozen=True)
 class PdfOptions:
-    mode: PdfMode = PdfMode.TABLES
+    modes: tuple[PdfMode, ...] = (PdfMode.TABLES,)
     recursive: bool = False
     ocr_language: OcrLanguage = OcrLanguage.LATIN
     review_below: float = 0.90  # OCR confidence under which a cell is highlighted
     template: Template | None = None  # the boxes to read, for PdfMode.TEMPLATE
+
+    def uses(self, mode: PdfMode) -> bool:
+        return mode in self.modes
 
 
 @dataclass(frozen=True)
@@ -284,6 +288,11 @@ class _Page:
     words: list[Word]
     ruled_tables: list[list[Row]]  # ruled tables found in the text layer, one list each
     scanned: bool
+    straight: list[Word] | None = None  # words without rotated text such as watermarks
+
+    @property
+    def straight_words(self) -> list[Word]:
+        return self.words if self.straight is None else self.straight
 
 
 class _Reader:
@@ -333,18 +342,18 @@ class _Reader:
     def _skip(self, number: int) -> bool:
         """A template only needs the pages its boxes are on; skip the rest, OCR included."""
         template = self.options.template
-        if self.options.mode is not PdfMode.TEMPLATE or template is None:
+        if set(self.options.modes) != {PdfMode.TEMPLATE} or template is None:
             return False
         return all(f.page != number for f in template.fields)
 
     def _text_page(self, page: pdfplumber.page.Page, number: int) -> _Page:
-        words = straight_words(page) if self.options.mode is PdfMode.TEMPLATE else _words(page)
+        straight = straight_words(page) if self.options.uses(PdfMode.TEMPLATE) else None
         ruled: list[list[Row]] = []
-        if self.options.mode is PdfMode.TABLES:
+        if self.options.uses(PdfMode.TABLES):
             for table in page.extract_tables():
                 if len(table) >= 2 and len(table[0]) >= 2:
                     ruled.append([[Cell((c or "").strip()) for c in row] for row in table])
-        return _Page(number, words, ruled, False)
+        return _Page(number, _words(page), ruled, False, straight)
 
 
 # --------------------------------------------------------------------------- #
@@ -358,6 +367,7 @@ class _Found:
     summary: Record  # extra columns on the file's row of the PDFs sheet
     # Detail tables as (header, rows); tables with the same header share a sheet.
     tables: list[tuple[tuple[str, ...], list[Record]]] = field(default_factory=list)
+    lines: list[Record] = field(default_factory=list)  # for the Text sheet
 
 
 @dataclass
@@ -374,7 +384,7 @@ class _Table:
 MAX_HEADER_ROWS = 3
 
 
-def _tables(pages: Iterator[_Page]) -> _Found:
+def _tables(pages: list[_Page]) -> _Found:
     tables: list[_Table] = []
     for page in pages:
         for n, rows in enumerate(page.ruled_tables or [words_to_table(page.words)]):
@@ -446,14 +456,14 @@ def _join(top: Cell, rest: Cell) -> Cell:
     return Cell(text, _min(top, rest.confidence))
 
 
-def _fields(pages: Iterator[_Page]) -> _Found:
+def _fields(pages: list[_Page]) -> _Found:
     lines: list[Row] = []
     for page in pages:
         lines += [[c.cell for c in _cells(line)] for line in group_lines(page.words)]
     return _Found(parse_fields(lines, RESERVED))
 
 
-def _text(pages: Iterator[_Page]) -> _Found:
+def _text(pages: list[_Page]) -> _Found:
     records: list[Record] = []
     for page in pages:
         for n, line in enumerate(group_lines(page.words), start=1):
@@ -466,15 +476,15 @@ def _text(pages: Iterator[_Page]) -> _Found:
                     "Text": Cell(text, confidence),
                 }
             )
-    return _Found({"Lines": Cell(str(len(records)))}, [(("Line", "Text"), records)])
+    return _Found({"Lines": Cell(str(len(records)))}, lines=records)
 
 
-def _boxes(template: Template, pages: Iterator[_Page]) -> _Found:
+def _boxes(template: Template, pages: list[_Page]) -> _Found:
     values = {f.name: Cell("") for f in template.fields}  # a page the PDF lacks stays empty
     for page in pages:
         for f in template.fields:
             if f.page == page.number:
-                values[f.name] = read_box(page.words, f.box)
+                values[f.name] = read_box(page.straight_words, f.box)
     return _Found(values)
 
 
@@ -577,18 +587,25 @@ def pdf_to_excel(
     if not files:
         raise XlknifeError("No PDF files found in that folder.")
     check_output(output, files)
-    read_pages = _MODES.get(options.mode)
-    if options.mode is PdfMode.TEMPLATE:
-        if options.template is None:
-            raise XlknifeError("Pick the fields to extract first, or load a template.")
-        options.template.check(RESERVED)
-        read_pages = partial(_boxes, options.template)
-    assert read_pages is not None
+    if not options.modes:
+        raise XlknifeError("Choose at least one thing to read.")
+    readers: list[Callable[[list[_Page]], _Found]] = []
+    for mode in PdfMode:  # a fixed order, so the columns always come out the same way
+        if not options.uses(mode):
+            continue
+        if mode is PdfMode.TEMPLATE:
+            if options.template is None:
+                raise XlknifeError("Pick the fields to extract first, or load a template.")
+            options.template.check(RESERVED)
+            readers.append(partial(_boxes, options.template))
+        else:
+            readers.append(_MODES[mode])
 
     result = PdfResult(output)
     reader = _Reader(options, result)
     pdf_rows: list[Record] = []
     details: dict[tuple[str, ...], list[Record]] = {}
+    text_rows: list[Record] = []
     for i, path in enumerate(files):
         key = {
             ID_COLUMN: Cell(f"PDF-{i + 1:04d}"),
@@ -602,7 +619,8 @@ def pdf_to_excel(
             )
 
         try:
-            found = read_pages(reader.pages(path, on_page))
+            pages = list(reader.pages(path, on_page))  # read once, for every mode
+            found = [read(pages) for read in readers]
         except XlknifeError:
             raise
         except Exception as exc:  # one unreadable PDF should not sink the batch
@@ -617,24 +635,29 @@ def pdf_to_excel(
                 **key,
                 PAGES_COLUMN: Cell(str(reader.page_count)),
                 SIGNATURES_COLUMN: Cell(reader.signatures),
-                **found.summary,
             }
         )
-        for header, rows in found.tables:
-            details.setdefault(header, []).extend({**key, **row} for row in rows)
-        if options.mode is PdfMode.TABLES:
+        for part in found:
+            for name, cell in part.summary.items():
+                pdf_rows[-1][_free_name(name, pdf_rows[-1])] = cell
+            for header, rows in part.tables:
+                details.setdefault(header, []).extend({**key, **row} for row in rows)
+            text_rows += [{**key, **row} for row in part.lines]
+        if options.uses(PdfMode.TABLES):
+            tables = found[0].tables  # Tables comes first in PdfMode
             sheet_numbers = {header: n for n, header in enumerate(details, start=1)}
             pdf_rows[-1][TABLE_PAGES_COLUMN] = Cell(
                 "; ".join(
                     f"Table {sheet_numbers[header]} (p. {_page_range(rows)})"
-                    for header, rows in found.tables
+                    for header, rows in tables
                 )
             )
 
     sheets: dict[str, tuple[list[str], list[Record]]] = {MAIN_SHEET: (_columns(pdf_rows), pdf_rows)}
     for n, (header, rows) in enumerate(details.items(), start=1):
-        title = "Text" if options.mode is PdfMode.TEXT else f"Table {n}"
-        sheets[title] = ([ID_COLUMN, SOURCE_COLUMN, PAGE_COLUMN, *header], rows)
+        sheets[f"Table {n}"] = ([ID_COLUMN, SOURCE_COLUMN, PAGE_COLUMN, *header], rows)
+    if options.uses(PdfMode.TEXT):
+        sheets["Text"] = ([ID_COLUMN, SOURCE_COLUMN, PAGE_COLUMN, "Line", "Text"], text_rows)
     for title, (_, rows) in sheets.items():
         if len(rows) + 1 > EXCEL_MAX_ROWS:
             raise XlknifeError(f"{len(rows):,} rows on sheet {title} is more than Excel's limit.")
@@ -645,6 +668,14 @@ def pdf_to_excel(
     result.sheets_written = len(sheets)
     progress(100, "Done")
     return result
+
+
+def _free_name(name: str, row: Record) -> str:
+    """``name``, or ``name (2)``... when two modes bring a column of the same name."""
+    free, n = name, 2
+    while free in row:
+        free, n = f"{name} ({n})", n + 1
+    return free
 
 
 def _page_range(rows: list[Record]) -> str:

@@ -37,6 +37,8 @@ ocr = [
     "rapidocr>=3.10,<4",
     "onnxruntime>=1.18",
 ]
+# Builds the Windows exe: scripts/build_exe.ps1
+build = ["pyinstaller>=6"]
 dev = [
     "pytest>=8",
     "pytest-cov>=5",

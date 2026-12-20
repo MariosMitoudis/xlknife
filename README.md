@@ -13,7 +13,7 @@ machine: no accounts, no uploads, no telemetry.
 | **Merge** | Append every `.xlsx` / `.xlsm` / `.csv` in a folder into one workbook, aligning columns by header name. Optional text cleaning, lossless type detection and deduplication. A Power Query append without opening Power Query. |
 | **Split CSV** | Stream a CSV that is too big for Excel into Excel-sized parts, either as separate files or as worksheets in one file. Memory use stays flat for multi-GB inputs. |
 | **Match** | Fuzzy-match records between two datasets with [RapidFuzz](https://github.com/rapidfuzz/RapidFuzz). Each row gets a score, a runner-up, and a status (`Exact` / `Matched` / `Review` / `No match`), with ambiguous matches flagged for a human. |
-| **PDF to Excel** | Read a folder of PDFs of one kind into one workbook: one row per PDF with a generated `PDF ID`, its pages and digital signatures, plus its **tables** (each kind on its own sheet, linked by `PDF ID`), **fields** (`Label: value` pairs as columns, for invoices and forms) or plain **text**, or a **template**: draw boxes on the first PDF and every PDF gives one row, one column per box. Works on digital and scanned PDFs; scanned text is read with OCR, every row gets its OCR confidence, and doubtful cells are highlighted for review. |
+| **PDF to Excel** | Read a folder of PDFs of one kind into one workbook: one row per PDF with a generated `PDF ID`, its pages and digital signatures, plus any mix of its **tables** (each kind on its own sheet, linked by `PDF ID`), **fields** (`Label: value` pairs as columns, for invoices and forms), plain **text** and a **template** (draw boxes on the first PDF; one column per box), all from one read of each PDF. Works on digital and scanned PDFs; scanned text is read with OCR, every row gets its OCR confidence, and doubtful cells are highlighted for review. |
 
 ## Your data is not changed
 
@@ -52,7 +52,22 @@ pip install -e ".[ocr]"
 ```
 
 Without it, PDFs with a text layer work as usual and scanned pages are listed as skipped.
-English and other Latin-script languages are built in; a Greek model is bundled.
+Pick the model under **Scan language**: one PDF folder is read with one model.
+
+| Scan language | Reads well | Loses |
+|---|---|---|
+| English and other Latin-script languages | English, Spanish, French, German, with accents (ñ, ç, é, ü, ß) | Greek letters |
+| Greek and English | Greek with accents, English, digits | Latin accents (é, ñ, ü) |
+
+### Windows exe
+
+```powershell
+pip install -e ".[ocr,build]"
+powershell -ExecutionPolicy Bypass -File scripts\build_exe.ps1
+```
+
+This gives `dist\xlknife.exe` (about 180 MB, OCR included), which runs on a PC without
+Python. Being one file, it unpacks itself on every start, so it takes a few seconds to open.
 
 ## Screenshots
 

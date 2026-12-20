@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
     QLabel,
     QMessageBox,
     QPushButton,
+    QVBoxLayout,
     QWidget,
 )
 
@@ -31,6 +32,12 @@ MODE_HINTS = {
     PdfMode.TEXT: "Every line of text on a Text sheet, linked by PDF ID. Works on anything.",
     PdfMode.TEMPLATE: "Draw boxes on the first PDF; each box becomes a column. For PDFs that "
     "all share one layout, such as one supplier's invoices.",
+}
+MODE_LABELS = {
+    PdfMode.TABLES: "Tables",
+    PdfMode.FIELDS: "Labels and values",
+    PdfMode.TEXT: "All text",
+    PdfMode.TEMPLATE: "Template boxes",
 }
 
 
@@ -53,10 +60,25 @@ class PdfPage(ToolPage):
         src.add_widget(self.recursive)
 
         read = Card("Reading")
-        self.mode = QComboBox()
+        choices = QWidget()
+        column = QVBoxLayout(choices)
+        column.setContentsMargins(0, 0, 0, 0)
+        self.modes: dict[PdfMode, QCheckBox] = {}
         for mode in PdfMode:
-            self.mode.addItem(mode.value, mode)
-        self.mode_hint = read.add_field("Read as", self.mode, MODE_HINTS[PdfMode.TABLES])
+            box = self.modes[mode] = QCheckBox(MODE_LABELS[mode])
+            hint = QLabel(MODE_HINTS[mode])
+            hint.setObjectName("Hint")
+            hint.setWordWrap(True)
+            hint.setContentsMargins(26, 0, 0, 4)  # under the box's text, not its tick
+            column.addWidget(box)
+            column.addWidget(hint)
+        self.modes[PdfMode.TABLES].setChecked(True)
+        read.add_field(
+            "Read",
+            choices,
+            "Page count and signatures are always read. Each PDF "
+            "is read once, however many boxes are ticked.",
+        )
         self.language = QComboBox()
         for language in OcrLanguage:
             self.language.addItem(language.value, language)
@@ -92,12 +114,15 @@ class PdfPage(ToolPage):
         self.template_card.setVisible(False)
         self.folder.path_changed.connect(self._folder_changed)
         self.recursive.toggled.connect(self._folder_changed)
-        self.mode.currentIndexChanged.connect(self._mode_changed)
+        self.modes[PdfMode.TEMPLATE].toggled.connect(self._template_toggled)
 
-    def _mode_changed(self) -> None:
-        if self.mode_hint is not None:
-            self.mode_hint.setText(MODE_HINTS[self.mode.currentData()])
-        self.template_card.setVisible(self.mode.currentData() is PdfMode.TEMPLATE)
+    def _template_toggled(self, on: bool) -> None:
+        if on and self.template is None:
+            self._pick()
+            if self.template is None:  # cancelled: nothing to read, so untick it
+                self.modes[PdfMode.TEMPLATE].setChecked(False)
+                return
+        self.template_card.setVisible(on)
 
     def _pick(self) -> None:
         folder = self.folder.path()
@@ -139,7 +164,7 @@ class PdfPage(ToolPage):
             raise XlknifeError("Choose a folder containing the PDFs.")
         output = require_output(self.output.path())
         options = PdfOptions(
-            mode=self.mode.currentData(),
+            modes=tuple(mode for mode, box in self.modes.items() if box.isChecked()),
             recursive=self.recursive.isChecked(),
             ocr_language=self.language.currentData(),
             template=self.template,

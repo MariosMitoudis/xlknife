@@ -119,16 +119,23 @@ def test_match_page_rejects_bad_thresholds(window, write_xlsx):
 
 
 def test_pdf_page_end_to_end(qtbot, window, write_pdf, tmp_path):
+    from openpyxl import load_workbook
+
     from xlknife.core.pdf import PdfMode
 
     page = page_of(window, "PdfPage")
     write_pdf("in/a.pdf", ["Invoice No: 0021"])
     page.folder.set_path(tmp_path / "in")
     assert page.found.text() == "1 PDF file(s) found"
-    page.mode.setCurrentIndex(page.mode.findData(PdfMode.FIELDS))
-    assert "Label: value" in page.mode_hint.text()
+    assert [m for m, box in page.modes.items() if box.isChecked()] == [PdfMode.TABLES]
+    page.modes[PdfMode.TABLES].setChecked(False)
+    run_and_wait(qtbot, page, expected="Choose at least one thing to read.")
+    page.modes[PdfMode.FIELDS].setChecked(True)
+    page.modes[PdfMode.TEXT].setChecked(True)
     run_and_wait(qtbot, page)
-    assert (tmp_path / "in" / "in_pdf.xlsx").exists()
+    wb = load_workbook(tmp_path / "in" / "in_pdf.xlsx")
+    assert wb.sheetnames == ["PDFs", "Text"]
+    assert "0021" in next(wb["PDFs"].iter_rows(min_row=2, values_only=True))
 
 
 def test_cancel_stops_a_running_job(qtbot, window, monkeypatch):
@@ -264,22 +271,96 @@ def test_template_picker_refuses_duplicate_names(qtbot, write_invoice, monkeypat
     assert "Two fields" in warnings[0] and picker.result() != picker.DialogCode.Accepted
 
 
-def test_pdf_page_template_mode_end_to_end(qtbot, window, write_invoice, tmp_path):
+def test_pdf_page_ticking_template_opens_the_picker(
+    qtbot, window, write_invoice, tmp_path, monkeypatch
+):
     from openpyxl import load_workbook
 
     from conftest import INVOICE_BOXES
     from xlknife.core.pdf import PdfMode
     from xlknife.core.template import Field, Template
+    from xlknife.ui.pages import pdf_page
 
     page = page_of(window, "PdfPage")
+    template = page.modes[PdfMode.TEMPLATE]
+    told = []
+    monkeypatch.setattr(pdf_page.QMessageBox, "information", lambda *a: told.append(a[2]))
+    template.setChecked(True)  # no folder yet: says so and unticks
+    assert told == ["Choose a folder with PDFs first."] and not template.isChecked()
+
+    answer = {"accept": False}
+    opened = []
+
+    class FakePicker:
+        def __init__(self, pdf, *_):
+            opened.append(pdf.name)
+
+        def exec(self):
+            return (
+                pdf_page.QDialog.DialogCode.Accepted
+                if answer["accept"]
+                else pdf_page.QDialog.DialogCode.Rejected
+            )
+
+        def template(self):
+            return Template((Field("Total", 1, INVOICE_BOXES["Total"]),))
+
+    monkeypatch.setattr(pdf_page, "TemplatePicker", FakePicker)
     write_invoice("in/a.pdf", "0021", "$93.50")
     page.folder.set_path(tmp_path / "in")
-    assert page.template_card.isHidden()
-    page.mode.setCurrentIndex(page.mode.findData(PdfMode.TEMPLATE))
-    assert not page.template_card.isHidden()
-    run_and_wait(qtbot, page, expected="Pick the fields to extract first, or load a template.")
-    page.set_template(Template((Field("Total", 1, INVOICE_BOXES["Total"]),)))
+    template.setChecked(True)  # cancelled: unticks
+    assert opened == ["a.pdf"] and not template.isChecked() and page.template_card.isHidden()
+    answer["accept"] = True
+    template.setChecked(True)
+    assert template.isChecked() and not page.template_card.isHidden()
     assert page.template_status.text() == "1 field(s): Total"
-    run_and_wait(qtbot, page)
-    rows = list(load_workbook(tmp_path / "in" / "in_pdf.xlsx")["PDFs"].iter_rows(values_only=True))
-    assert rows[1][-1] == "$93.50"
+    run_and_wait(qtbot, page)  # Tables and Template together
+    header, row = load_workbook(tmp_path / "in" / "in_pdf.xlsx")["PDFs"].iter_rows(values_only=True)
+    assert dict(zip(header, row, strict=True))["Total"] == "$93.50"
+    template.setChecked(False)
+    template.setChecked(True)  # already has fields: no picker this time
+    assert opened == ["a.pdf", "a.pdf"]
+
+
+def test_template_picker_loads_a_template(qtbot, write_invoice, tmp_path, monkeypatch):
+    from conftest import INVOICE_BOXES
+    from xlknife.core.template import Field, Template
+    from xlknife.ui import template_picker
+    from xlknife.ui.template_picker import TemplatePicker
+
+    Template((Field("Total", 1, INVOICE_BOXES["Total"]),)).save(tmp_path / "t.json")
+    monkeypatch.setattr(
+        template_picker.QFileDialog,
+        "getOpenFileName",
+        lambda *a: (str(tmp_path / "t.json"), ""),
+    )
+    picker = TemplatePicker(write_invoice("a.pdf", "1", "$7.00"))
+    qtbot.addWidget(picker)
+    drag(picker.view, INVOICE_BOXES["Invoice No"])
+    picker.load_button.click()
+    assert [(d.field.name, d.reads) for d in picker.drawn] == [("Total", "$7.00")]
+    assert picker.table.rowCount() == 1
+
+
+def test_template_picker_zoom_keeps_boxes_in_pdf_points(qtbot, write_invoice):
+    from conftest import INVOICE_BOXES
+    from xlknife.ui.template_picker import MAX_ZOOM, MIN_ZOOM, TemplatePicker
+
+    picker = TemplatePicker(write_invoice("a.pdf", "0021", "$93.50"))
+    qtbot.addWidget(picker)
+    picker.show()
+    picker.zoom_in_button.click()
+    picker.zoom_in_button.click()
+    assert picker.zoom_label.text() == "156%"
+    drag(picker.view, INVOICE_BOXES["Total"])
+    assert picker.drawn[0].reads == "$93.50"
+    box = picker.drawn[0].field.box
+    assert all(abs(a - b) < 1 for a, b in zip(box, INVOICE_BOXES["Total"], strict=True))
+    for _ in range(20):
+        picker.zoom_in_button.click()
+    assert picker.view.zoom == MAX_ZOOM
+    for _ in range(20):
+        picker.zoom_out_button.click()
+    assert picker.view.zoom == MIN_ZOOM
+    picker.fit_button.click()
+    assert MIN_ZOOM < picker.view.zoom < MAX_ZOOM
