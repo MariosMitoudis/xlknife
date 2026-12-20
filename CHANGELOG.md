@@ -9,10 +9,14 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **PDF to Excel** tool: reads a folder of PDFs into one sheet in one of three modes:
-  Tables, Fields (`Label: value` pairs, one row per PDF) or Text. Digital and scanned PDFs
-  both work. Ruled and borderless tables are rebuilt from word positions, and a header
-  repeated on every page is dropped. Each row records its source file and page.
+- **PDF to Excel** tool: reads a folder of PDFs into one workbook. The `PDFs` sheet has
+  one row per file with a generated `PDF ID` key, its page count and its digital
+  signatures (signer, time, reason, location; not verified). One mode per run adds the
+  rest: Tables (each kind of table on its own sheet, the same table from many files on
+  one sheet), Fields (`Label: value` pairs as columns) or Text (every line). Detail rows
+  carry the `PDF ID` and page, so sheets join back to their file. Digital and scanned
+  PDFs both work; ruled and borderless tables are rebuilt from word positions, and a
+  header repeated on every page is dropped.
 - OCR for scanned pages as an optional extra (`pip install xlknife[ocr]`), using RapidOCR.
   Rows from scans carry an `OCR Confidence` column, and low-confidence cells are
   highlighted. A Greek recognition model is bundled so it works offline.

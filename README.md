@@ -13,7 +13,7 @@ machine: no accounts, no uploads, no telemetry.
 | **Merge** | Append every `.xlsx` / `.xlsm` / `.csv` in a folder into one workbook, aligning columns by header name. Optional text cleaning, lossless type detection and deduplication. A Power Query append without opening Power Query. |
 | **Split CSV** | Stream a CSV that is too big for Excel into Excel-sized parts, either as separate files or as worksheets in one file. Memory use stays flat for multi-GB inputs. |
 | **Match** | Fuzzy-match records between two datasets with [RapidFuzz](https://github.com/rapidfuzz/RapidFuzz). Each row gets a score, a runner-up, and a status (`Exact` / `Matched` / `Review` / `No match`), with ambiguous matches flagged for a human. |
-| **PDF to Excel** | Read a folder of PDFs of one kind into one sheet, as **tables** (rows aligned by header across files), **fields** (one row per PDF from `Label: value` pairs, for invoices and forms) or plain **text**. Works on digital and scanned PDFs; scanned text is read with OCR, every row gets its OCR confidence, and doubtful cells are highlighted for review. |
+| **PDF to Excel** | Read a folder of PDFs of one kind into one workbook: one row per PDF with a generated `PDF ID`, its pages and digital signatures, plus its **tables** (each kind on its own sheet, linked by `PDF ID`), **fields** (`Label: value` pairs as columns, for invoices and forms) or plain **text**. Works on digital and scanned PDFs; scanned text is read with OCR, every row gets its OCR confidence, and doubtful cells are highlighted for review. |
 
 ## Your data is not changed
 
@@ -72,6 +72,7 @@ src/xlknife/
 │   ├── split.py     # streaming CSV -> xlsx (openpyxl write-only mode)
 │   ├── match.py     # RapidFuzz matching, scoring and review flags
 │   ├── pdf.py       # PDF pages -> positioned words -> tables, fields or text
+│   ├── signatures.py # who signed a PDF, when and why (read, not verified)
 │   ├── ocr.py       # optional RapidOCR wrapper for scanned pages
 │   └── excel.py     # safe cell writing ("=..." stays text) and shared styling
 └── ui/              # PyQt6 shell

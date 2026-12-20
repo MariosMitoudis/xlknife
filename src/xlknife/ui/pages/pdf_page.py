@@ -10,19 +10,19 @@ from xlknife.ui.widgets import EXCEL_FILTER, Card, PathPicker, PickMode
 from xlknife.ui.worker import Job
 
 MODE_HINTS = {
-    PdfMode.TABLES: "Every table row from every PDF in one sheet, with columns lined up by "
-    "header. For reports, statements and price lists.",
-    PdfMode.FIELDS: "One row per PDF, one column per 'Label: value' pair. For invoices, "
+    PdfMode.TABLES: "Each kind of table gets its own sheet, linked to its PDF by PDF ID. "
+    "For reports, statements and price lists.",
+    PdfMode.FIELDS: "One column per 'Label: value' pair on each PDF's row. For invoices, "
     "forms and certificates.",
-    PdfMode.TEXT: "One row per line of text. Works on anything.",
+    PdfMode.TEXT: "Every line of text on a Text sheet, linked by PDF ID. Works on anything.",
 }
 
 
 class PdfPage(ToolPage):
     title = "PDF to Excel"
     subtitle = (
-        "Read a folder of PDFs of the same kind into one sheet. Text, tables and scanned "
-        "pages all work; scanned text is read with OCR and doubtful cells are highlighted."
+        "Read a folder of PDFs of the same kind into one workbook: one row per PDF, with "
+        "its signatures, plus its tables. Scanned pages are read with OCR."
     )
     run_label = "Extract"
 

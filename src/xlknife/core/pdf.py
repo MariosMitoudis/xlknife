@@ -1,16 +1,18 @@
-"""Turn a folder of PDFs into one Excel sheet.
+"""Turn a folder of PDFs into one Excel workbook.
 
 Every page is reduced to the same thing: **words with positions**. A page with a
 text layer gives them directly (pdfplumber); a scanned page is rendered
 (pypdfium2) and read with OCR. One layout step then turns words into lines,
 cells and columns, which is why the tool does not care what kind of PDF it gets.
 
-The user picks one mode per run, so every file in the folder lands in the same
-columns:
+The ``PDFs`` sheet has exactly one row per file, keyed by a generated
+``PDF ID`` (file names can repeat across subfolders), with its page count and
+digital signatures. The user picks one mode per run for the rest:
 
-* **Tables**: every table row, with columns aligned by header across files
-* **Fields**: one row per file, one column per ``Label: value`` pair
-* **Text**: one row per line
+* **Tables**: each distinct table header gets its own sheet (``Table 1``...),
+  every row keyed by ``PDF ID``; the same table from many files shares a sheet
+* **Fields**: one column per ``Label: value`` pair on the file's own row
+* **Text**: every line on a ``Text`` sheet, keyed by ``PDF ID``
 
 OCR text is never presented as certain: every row from a scanned page carries
 its lowest OCR confidence, and doubtful cells are highlighted for review.
@@ -48,13 +50,29 @@ from xlknife.core.io import (
     noop_progress,
 )
 from xlknife.core.ocr import OcrEngine, OcrLanguage, Word, ocr_available
+from xlknife.core.signatures import read_signatures
 
 # 2x misread 2 of 60 table rows in testing, 3x read all of them correctly.
 RENDER_SCALE = 3.0
 
+MAIN_SHEET = "PDFs"
+ID_COLUMN = "PDF ID"
 SOURCE_COLUMN = "Source File"
 PAGE_COLUMN = "Page"
+PAGES_COLUMN = "Pages"
+SIGNATURES_COLUMN = "Signatures"
+NOTE_COLUMN = "Note"
 CONFIDENCE_COLUMN = "OCR Confidence"
+# Column names the tool writes itself; a PDF's own header or label never replaces them.
+RESERVED = (
+    ID_COLUMN,
+    SOURCE_COLUMN,
+    PAGE_COLUMN,
+    PAGES_COLUMN,
+    SIGNATURES_COLUMN,
+    NOTE_COLUMN,
+    CONFIDENCE_COLUMN,
+)
 
 
 class PdfMode(str, Enum):
@@ -87,6 +105,7 @@ class PdfResult:
     pages_read: int = 0
     ocr_pages: int = 0
     rows_written: int = 0
+    sheets_written: int = 0
     cells_to_review: int = 0
     pages_needing_ocr: int = 0
     skipped: list[tuple[Path, str]] = field(default_factory=list)
@@ -98,7 +117,7 @@ class PdfResult:
     def summary_lines(self) -> list[str]:
         lines = [
             f"Read {self.files_read} PDF(s), {self.pages_read} page(s)",
-            f"{self.rows_written:,} rows written",
+            f"{self.rows_written:,} rows written to {self.sheets_written} sheet(s)",
         ]
         if self.ocr_pages:
             lines.append(f"{self.ocr_pages} scanned page(s) read with OCR")
@@ -230,8 +249,11 @@ def _split(span: _Span, bounds: list[float]) -> list[_Span]:
 _FIELD_RE = re.compile(r"^\s*(?P<label>[^:]{1,60}?)\s*(?:(?<!\d):|:(?!\d))\s*(?P<value>.*\S)\s*$")
 
 
-def parse_fields(lines: list[Row]) -> dict[str, Cell]:
-    """``Label: value`` pairs from lines of text. Repeated labels get ``(2)``."""
+def parse_fields(lines: list[Row], reserved: tuple[str, ...] = ()) -> dict[str, Cell]:
+    """``Label: value`` pairs from lines of text.
+
+    A label that repeats, or matches one of ``reserved``, gets ``(2)``.
+    """
     fields: dict[str, Cell] = {}
     for line in lines:
         text = " ".join(c.text for c in line)
@@ -240,7 +262,7 @@ def parse_fields(lines: list[Row]) -> dict[str, Cell]:
         if not match or not re.search(r"[^\W\d_]", match["label"]):
             continue
         confidence = min((c.confidence for c in line if c.confidence is not None), default=None)
-        label = dedupe_headers([*fields, match["label"]])[-1]
+        label = dedupe_headers([*reserved, *fields, match["label"]])[-1]
         fields[label] = Cell(match["value"], confidence)
     return fields
 
@@ -252,16 +274,21 @@ def parse_fields(lines: list[Row]) -> dict[str, Cell]:
 class _Page:
     number: int
     words: list[Word]
-    ruled_tables: list[Row]  # rows of ruled tables found in the text layer
+    ruled_tables: list[list[Row]]  # ruled tables found in the text layer, one list each
     scanned: bool
 
 
 class _Reader:
-    """Yields every page of a PDF as words, running OCR where there is no text."""
+    """Yields every page of a PDF as words, running OCR where there is no text.
+
+    While a file is read, ``page_count`` and ``signatures`` describe it.
+    """
 
     def __init__(self, options: PdfOptions, result: PdfResult) -> None:
         self.options, self.result = options, result
         self._engine: OcrEngine | None = None
+        self.page_count = 0
+        self.signatures = ""
 
     def _ocr(self) -> OcrEngine | None:
         if self._engine is None and ocr_available():
@@ -270,7 +297,8 @@ class _Reader:
 
     def pages(self, path: Path, on_page: Callable[[int, int], None]) -> Iterator[_Page]:
         with pdfplumber.open(path) as pdf:
-            total = len(pdf.pages)
+            total = self.page_count = len(pdf.pages)
+            self.signatures = read_signatures(pdf.doc)
             rendered: pdfium.PdfDocument | None = None
             try:
                 for i, page in enumerate(pdf.pages):
@@ -294,67 +322,80 @@ class _Reader:
         words = [
             Word(w["x0"], w["x1"], w["top"], w["bottom"], w["text"]) for w in page.extract_words()
         ]
-        ruled: list[Row] = []
+        ruled: list[list[Row]] = []
         if self.options.mode is PdfMode.TABLES:
             for table in page.extract_tables():
                 if len(table) >= 2 and len(table[0]) >= 2:
-                    ruled += [[Cell((c or "").strip()) for c in row] for row in table]
+                    ruled.append([[Cell((c or "").strip()) for c in row] for row in table])
         return _Page(number, words, ruled, False)
 
 
 # --------------------------------------------------------------------------- #
-# Modes: pages of one file -> records (column -> cell)
+# Modes: the pages of one file -> columns for its own row, plus detail tables
 # --------------------------------------------------------------------------- #
 Record = dict[str, Cell]
 
 
-def _table_records(pages: Iterator[_Page]) -> Iterator[Record]:
-    header: list[str] | None = None
+@dataclass
+class _Found:
+    summary: Record  # extra columns on the file's row of the PDFs sheet
+    # Detail tables as (header, rows); tables with the same header share a sheet.
+    tables: list[tuple[tuple[str, ...], list[Record]]] = field(default_factory=list)
+
+
+def _tables(pages: Iterator[_Page]) -> _Found:
+    tables: list[tuple[list[str], list[Record]]] = []
     for page in pages:
-        rows = page.ruled_tables or words_to_table(page.words)
-        if not rows:
-            continue
-        first = [c.text for c in rows[0]]
-        if header is None or (first != header and len(first) != len(header)):
-            header, rows = dedupe_headers(first), rows[1:]  # a new table starts
-        elif first == header:
-            rows = rows[1:]  # header repeated at the top of the page
-        for row in rows:
-            if [c.text for c in row] == header:
-                continue  # repeated header inside a ruled table
-            yield {PAGE_COLUMN: Cell(str(page.number)), **dict(zip(header, row, strict=False))}
+        found = page.ruled_tables or [words_to_table(page.words)]
+        for n, rows in enumerate(found):
+            if not rows:
+                continue
+            first = [c.text for c in rows[0]]
+            header = tables[-1][0] if tables else None
+            if header is not None and first == header:
+                rows = rows[1:]  # header repeated at the top of a new page
+            elif header is None or n > 0 or len(first) != len(header):
+                header = dedupe_headers([*RESERVED, *dedupe_headers(first)])[len(RESERVED) :]
+                tables.append((header, []))
+                rows = rows[1:]
+            # else: the first table on this page continues the last one, without a header
+            for row in rows:
+                if [c.text for c in row] == header:
+                    continue  # repeated header inside a ruled table
+                cells = dict(zip(header, row, strict=False))
+                tables[-1][1].append({PAGE_COLUMN: Cell(str(page.number)), **cells})
+    return _Found(
+        {"Tables": Cell(str(len(tables)))}, [(tuple(header), rows) for header, rows in tables]
+    )
 
 
-def _field_records(pages: Iterator[_Page]) -> Iterator[Record]:
+def _fields(pages: Iterator[_Page]) -> _Found:
     lines: list[Row] = []
-    numbers: list[int] = []
     for page in pages:
-        numbers.append(page.number)
         lines += [[c.cell for c in _cells(line)] for line in group_lines(page.words)]
-    fields = parse_fields(lines)
-    if numbers:
-        yield {
-            PAGE_COLUMN: Cell(f"{numbers[0]}-{numbers[-1]}" if len(numbers) > 1 else "1"),
-            **fields,
-        }
+    return _Found(parse_fields(lines, RESERVED))
 
 
-def _text_records(pages: Iterator[_Page]) -> Iterator[Record]:
+def _text(pages: Iterator[_Page]) -> _Found:
+    records: list[Record] = []
     for page in pages:
         for n, line in enumerate(group_lines(page.words), start=1):
             confidence = min((w.confidence for w in line if w.confidence is not None), default=None)
             text = " ".join(c.cell.text for c in _cells(line))
-            yield {
-                PAGE_COLUMN: Cell(str(page.number)),
-                "Line": Cell(str(n)),
-                "Text": Cell(text, confidence),
-            }
+            records.append(
+                {
+                    PAGE_COLUMN: Cell(str(page.number)),
+                    "Line": Cell(str(n)),
+                    "Text": Cell(text, confidence),
+                }
+            )
+    return _Found({"Lines": Cell(str(len(records)))}, [(("Line", "Text"), records)])
 
 
 _MODES = {
-    PdfMode.TABLES: _table_records,
-    PdfMode.FIELDS: _field_records,
-    PdfMode.TEXT: _text_records,
+    PdfMode.TABLES: _tables,
+    PdfMode.FIELDS: _fields,
+    PdfMode.TEXT: _text,
 }
 
 
@@ -376,9 +417,13 @@ def pdf_to_excel(
 
     result = PdfResult(output)
     reader = _Reader(options, result)
-    records: list[Record] = []
+    pdf_rows: list[Record] = []
+    details: dict[tuple[str, ...], list[Record]] = {}
     for i, path in enumerate(files):
-        label = str(path.relative_to(folder)) if options.recursive else path.name
+        key = {
+            ID_COLUMN: Cell(f"PDF-{i + 1:04d}"),
+            SOURCE_COLUMN: Cell(str(path.relative_to(folder)) if options.recursive else path.name),
+        }
 
         def on_page(page: int, total: int, i: int = i, name: str = path.name) -> None:
             progress(
@@ -387,23 +432,49 @@ def pdf_to_excel(
             )
 
         try:
-            found = list(_MODES[options.mode](reader.pages(path, on_page)))
+            found = _MODES[options.mode](reader.pages(path, on_page))
         except XlknifeError:
             raise
         except Exception as exc:  # one unreadable PDF should not sink the batch
-            result.skipped.append((path, _describe(exc)))
+            why = _describe(exc)
+            result.skipped.append((path, why))
+            pdf_rows.append({**key, NOTE_COLUMN: Cell(f"Not read: {why}")})
             continue
         result.files_read += 1
-        result.pages_read += len({r[PAGE_COLUMN].text for r in found}) if found else 0
-        records += [{SOURCE_COLUMN: Cell(label), **r} for r in found]
+        result.pages_read += reader.page_count
+        pdf_rows.append(
+            {
+                **key,
+                PAGES_COLUMN: Cell(str(reader.page_count)),
+                SIGNATURES_COLUMN: Cell(reader.signatures),
+                **found.summary,
+            }
+        )
+        for header, rows in found.tables:
+            details.setdefault(header, []).extend({**key, **row} for row in rows)
 
-    if len(records) + 1 > EXCEL_MAX_ROWS:
-        raise XlknifeError(f"{len(records):,} rows is more than Excel's limit.")
+    sheets: dict[str, tuple[list[str], list[Record]]] = {MAIN_SHEET: (_columns(pdf_rows), pdf_rows)}
+    for n, (header, rows) in enumerate(details.items(), start=1):
+        title = "Text" if options.mode is PdfMode.TEXT else f"Table {n}"
+        sheets[title] = ([ID_COLUMN, SOURCE_COLUMN, PAGE_COLUMN, *header], rows)
+    for title, (_, rows) in sheets.items():
+        if len(rows) + 1 > EXCEL_MAX_ROWS:
+            raise XlknifeError(f"{len(rows):,} rows on sheet {title} is more than Excel's limit.")
+
     progress(96, "Writing workbook")
-    _write(output, records, options, result)
-    result.rows_written = len(records)
+    _write(output, sheets, options, result)
+    result.rows_written = sum(len(rows) for _, rows in sheets.values())
+    result.sheets_written = len(sheets)
     progress(100, "Done")
     return result
+
+
+def _columns(rows: list[Record]) -> list[str]:
+    """Every column in first-seen order, with the Note column last."""
+    columns: list[str] = []
+    for row in rows:
+        columns += [c for c in row if c not in columns]
+    return [c for c in columns if c != NOTE_COLUMN] + [NOTE_COLUMN] * (NOTE_COLUMN in columns)
 
 
 def _describe(exc: Exception) -> str:
@@ -413,32 +484,33 @@ def _describe(exc: Exception) -> str:
     return str(exc) or name
 
 
-def _write(output: Path, records: list[Record], options: PdfOptions, result: PdfResult) -> None:
-    columns: list[str] = []
-    for record in records:
-        columns += [c for c in record if c not in columns]
-    has_ocr = any(cell.confidence is not None for r in records for cell in r.values())
-    headers = columns + ([CONFIDENCE_COLUMN] if has_ocr else [])
-
+def _write(
+    output: Path,
+    sheets: dict[str, tuple[list[str], list[Record]]],
+    options: PdfOptions,
+    result: PdfResult,
+) -> None:
     wb = Workbook()
-    ws = wb.active
-    assert ws is not None
-    ws.title = "PDF Data"
-    write_header(ws, headers)
-    for r, record in enumerate(records, start=2):
-        for c, name in enumerate(columns, start=1):
-            cell = record.get(name, Cell(""))
-            target = write_cell(ws, r, c, cell.text or None, TEXT_FORMAT)
-            if cell.confidence is not None and cell.confidence < options.review_below:
-                target.fill = FILL_REVIEW
-                result.cells_to_review += 1
-        scores = [cell.confidence for cell in record.values() if cell.confidence is not None]
-        if scores:
-            write_cell(ws, r, len(headers), round(min(scores), 3))
-
-    autofit_columns(
-        ws, [headers] + [[r.get(c, Cell("")).text for c in columns] for r in records[:300]]
-    )
-    ws.auto_filter.ref = ws.dimensions
+    assert wb.active is not None
+    wb.remove(wb.active)
+    for title, (columns, records) in sheets.items():
+        ws = wb.create_sheet(title)
+        has_ocr = any(cell.confidence is not None for r in records for cell in r.values())
+        headers = columns + ([CONFIDENCE_COLUMN] if has_ocr else [])
+        write_header(ws, headers)
+        for r, record in enumerate(records, start=2):
+            for c, name in enumerate(columns, start=1):
+                cell = record.get(name, Cell(""))
+                target = write_cell(ws, r, c, cell.text or None, TEXT_FORMAT)
+                if cell.confidence is not None and cell.confidence < options.review_below:
+                    target.fill = FILL_REVIEW
+                    result.cells_to_review += 1
+            scores = [cell.confidence for cell in record.values() if cell.confidence is not None]
+            if scores:
+                write_cell(ws, r, len(headers), round(min(scores), 3))
+        autofit_columns(
+            ws, [headers] + [[r.get(c, Cell("")).text for c in columns] for r in records[:300]]
+        )
+        ws.auto_filter.ref = ws.dimensions
     output.parent.mkdir(parents=True, exist_ok=True)
     wb.save(output)
