@@ -70,12 +70,22 @@ The scripts are reproducible and should become test fixtures.
 
 | Mode | Output | Typical folder |
 |---|---|---|
-| **Tables** | Every table row from every PDF in one sheet, with columns aligned by header, like Merge | reports, statements, price lists |
-| **Fields** | One row per PDF; each `Label: value` pair becomes a column | invoices, forms, certificates |
-| **Text** | One row per line, or per page, with the raw text | anything else, a safe fallback |
+| **Tables** | Each distinct table header gets its own sheet (`Table 1`, `Table 2`...); the same table from many PDFs shares one sheet | reports, statements, price lists |
+| **Fields** | Each `Label: value` pair becomes a column on the PDF's row | invoices, forms, certificates |
+| **Text** | Every line on a `Text` sheet, with the raw text | anything else, a safe fallback |
 
-Every row also gets `Source File` and `Page` columns. Scanned pages also get `OCR Confidence`,
-and cells below a threshold are filled orange.
+Whatever the mode, the `PDFs` sheet has **exactly one row per PDF**: a generated `PDF ID`
+(`PDF-0001`...), `Source File`, `Pages` and `Signatures`, then the mode's columns (table or
+line count, or the fields). A PDF that cannot be read still gets its row, with a `Note`.
+Every detail row starts with `PDF ID`, `Source File` and `Page`, so a lookup on `PDF ID`
+joins any sheet back to its file. File names are not the key because the same name can
+appear in two subfolders. Scanned pages also get `OCR Confidence`, and cells below a
+threshold are filled orange.
+
+Signatures are read from the PDF's signature fields: the signer's name from the
+certificate inside the signature (falling back to the `/Name` entry), the signing time,
+reason and location. They are **not verified**: that needs trusted root certificates and
+a library such as pyHanko, and is left for a later version.
 
 ### Pipeline
 

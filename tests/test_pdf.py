@@ -22,8 +22,8 @@ ROWS = [["Code", "Item", "Qty"]] + [
 ]
 
 
-def sheet(path: Path) -> list[tuple]:
-    return list(load_workbook(path).active.iter_rows(values_only=True))
+def sheet(path: Path, title: str = "PDFs") -> list[tuple]:
+    return list(load_workbook(path)[title].iter_rows(values_only=True))
 
 
 def w(x0: float, text: str, top: float = 0, width: float | None = None, conf=None) -> Word:
@@ -88,31 +88,50 @@ def test_parse_fields():
 def test_ruled_table_over_two_pages_keeps_every_value(write_pdf, tmp_path):
     write_pdf("in/stock.pdf", ["Stock report"], ROWS)
     result = pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx")
-    data = sheet(tmp_path / "out.xlsx")
-    assert data[0] == ("Source File", "Page", "Code", "Item", "Qty")
-    assert [r[2:] for r in data[1:]] == [tuple(r) for r in ROWS[1:]]  # repeated header dropped
-    assert {r[1] for r in data[1:]} == {"1", "2"}
-    assert result.pages_read == 2 and result.rows_written == 60
+    assert sheet(tmp_path / "out.xlsx") == [
+        ("PDF ID", "Source File", "Pages", "Signatures", "Tables"),
+        ("PDF-0001", "stock.pdf", "2", None, "1"),
+    ]
+    data = sheet(tmp_path / "out.xlsx", "Table 1")
+    assert data[0] == ("PDF ID", "Source File", "Page", "Code", "Item", "Qty")
+    assert [r[3:] for r in data[1:]] == [tuple(r) for r in ROWS[1:]]  # repeated header dropped
+    assert {r[2] for r in data[1:]} == {"1", "2"}
+    assert result.pages_read == 2 and result.rows_written == 61 and result.sheets_written == 2
 
 
-def test_borderless_table_and_header_alignment_across_files(write_pdf, tmp_path):
-    write_pdf("in/a.pdf", table=ROWS[:4], ruled=False)
-    write_pdf("in/b.pdf", table=[["Qty", "Code"], ["9", "=SUM(A1)"]], ruled=False)
+def test_each_table_gets_a_sheet_and_the_same_table_shares_one(write_pdf, tmp_path):
+    monthly = [["Month", "Page"], ["Jan", "=SUM(A1)"]]  # "Page" is also a column of ours
+    write_pdf("in/a.pdf", table=ROWS[:3], more_tables=[monthly])
+    write_pdf("in/b.pdf", table=ROWS[:1] + ROWS[3:4])
     pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx")
-    data = sheet(tmp_path / "out.xlsx")
-    assert data[0] == ("Source File", "Page", "Code", "Item", "Qty")
-    assert data[1] == ("a.pdf", "1", "0001", "Widget model 1", "1")
-    assert data[-1] == ("b.pdf", "1", "=SUM(A1)", None, "9")  # stays text, not a formula
+    out = tmp_path / "out.xlsx"
+    assert [r[4] for r in sheet(out)[1:]] == ["2", "1"]
+    assert sheet(out, "Table 1")[1:] == [
+        ("PDF-0001", "a.pdf", "1", "0001", "Widget model 1", "1"),
+        ("PDF-0001", "a.pdf", "1", "0002", "Widget model 2", "2"),
+        ("PDF-0002", "b.pdf", "1", "0003", "Widget model 3", "3"),
+    ]
+    assert sheet(out, "Table 2") == [
+        ("PDF ID", "Source File", "Page", "Month", "Page (2)"),
+        ("PDF-0001", "a.pdf", "1", "Jan", "=SUM(A1)"),  # stays text, not a formula
+    ]
+
+
+def test_borderless_table(write_pdf, tmp_path):
+    write_pdf("in/a.pdf", table=ROWS[:4], ruled=False)
+    pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx")
+    data = sheet(tmp_path / "out.xlsx", "Table 1")
+    assert [r[3:] for r in data] == [("Code", "Item", "Qty")] + [tuple(r) for r in ROWS[1:4]]
 
 
 def test_fields_mode_one_row_per_pdf(write_pdf, tmp_path):
-    write_pdf("in/a.pdf", ["Invoice No: 0021", "Total: 1.234,50", "Thanks!"])
+    write_pdf("in/a.pdf", ["Invoice No: 0021", "Total: 1.234,50", "Pages: 3", "Thanks!"])
     write_pdf("in/b.pdf", ["Invoice No: 0022", "Due: 2026-02-01"])
     pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx", PdfOptions(mode=PdfMode.FIELDS))
     assert sheet(tmp_path / "out.xlsx") == [
-        ("Source File", "Page", "Invoice No", "Total", "Due"),
-        ("a.pdf", "1", "0021", "1.234,50", None),
-        ("b.pdf", "1", "0022", None, "2026-02-01"),
+        ("PDF ID", "Source File", "Pages", "Signatures", "Invoice No", "Total", "Pages (2)", "Due"),
+        ("PDF-0001", "a.pdf", "1", None, "0021", "1.234,50", "3", None),
+        ("PDF-0002", "b.pdf", "1", None, "0022", None, None, "2026-02-01"),
     ]
 
 
@@ -131,10 +150,26 @@ def test_text_mode_handles_greek(write_pdf, tmp_path):
     pdfmetrics.registerFont(TTFont("ArialGreek", str(font)))
     write_pdf("in/a.pdf", ['<font name="ArialGreek">Καρέκλα γραφείου 0012</font>', "Line two"])
     pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx", PdfOptions(mode=PdfMode.TEXT))
-    assert sheet(tmp_path / "out.xlsx")[1:] == [
-        ("a.pdf", "1", "1", "Καρέκλα γραφείου 0012"),
-        ("a.pdf", "1", "2", "Line two"),
+    assert sheet(tmp_path / "out.xlsx")[1][4] == "2"
+    assert sheet(tmp_path / "out.xlsx", "Text")[1:] == [
+        ("PDF-0001", "a.pdf", "1", "1", "Καρέκλα γραφείου 0012"),
+        ("PDF-0001", "a.pdf", "1", "2", "Line two"),
     ]
+
+
+def test_signatures_are_listed_on_the_pdf_row(write_signed_pdf, tmp_path):
+    write_signed_pdf(
+        "in/contract.pdf",
+        [
+            {"cn": "Maria Papadopoulou", "M": "D:20260323231527+02'00'", "Reason": "Approved"},
+            {"cn": "Acme Ltd", "Name": "ignored, the certificate wins", "Location": "Athens"},
+        ],
+    )
+    pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx", PdfOptions(mode=PdfMode.FIELDS))
+    assert sheet(tmp_path / "out.xlsx")[1][3] == (
+        "Signer: Maria Papadopoulou; Signed: 2026-03-23 23:15:27 +02:00; Reason: Approved\n"
+        "Signer: Acme Ltd; Location: Athens"
+    )
 
 
 def test_bad_pdfs_are_skipped_and_named(write_pdf, tmp_path):
@@ -147,6 +182,14 @@ def test_bad_pdfs_are_skipped_and_named(write_pdf, tmp_path):
     assert set(reasons) == {"broken.pdf", "locked.pdf"}
     assert reasons["locked.pdf"] == "password-protected"
     assert any("Skipped broken.pdf" in line for line in result.summary_lines())
+    data = sheet(tmp_path / "out.xlsx")  # every PDF still gets its row
+    assert data[0][-1] == "Note"
+    assert [(r[0], r[1]) for r in data[1:]] == [
+        ("PDF-0001", "broken.pdf"),
+        ("PDF-0002", "good.pdf"),
+        ("PDF-0003", "locked.pdf"),
+    ]
+    assert data[3][-1] == "Not read: password-protected"
 
 
 def test_empty_folder_and_missing_folder(tmp_path):
@@ -156,11 +199,15 @@ def test_empty_folder_and_missing_folder(tmp_path):
         pdf_to_excel(tmp_path / "nope", tmp_path / "out.xlsx")
 
 
-def test_subfolders_are_labelled_with_their_path(write_pdf, tmp_path):
+def test_same_name_in_two_subfolders_gets_two_ids(write_pdf, tmp_path):
     write_pdf("in/2025/a.pdf", ["Total: 5"])
+    write_pdf("in/2026/a.pdf", ["Total: 6"])
     options = PdfOptions(mode=PdfMode.FIELDS, recursive=True)
     pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx", options)
-    assert sheet(tmp_path / "out.xlsx")[1][0] == str(Path("2025") / "a.pdf")
+    assert [r[:2] for r in sheet(tmp_path / "out.xlsx")[1:]] == [
+        ("PDF-0001", str(Path("2025") / "a.pdf")),
+        ("PDF-0002", str(Path("2026") / "a.pdf")),
+    ]
 
 
 # -- scanned pages ------------------------------------------------------------- #
@@ -177,10 +224,10 @@ def test_scanned_table_is_read_with_confidence_and_review_marks(write_pdf, tmp_p
     write_pdf("in/scan.pdf", table=ROWS[:6], scanned=True)
     options = PdfOptions(review_below=1.01)  # flag everything, to see the marks
     result = pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx", options)
-    data = sheet(tmp_path / "out.xlsx")
-    assert data[0] == ("Source File", "Page", "Code", "Item", "Qty", "OCR Confidence")
-    assert [r[2:5] for r in data[1:]] == [tuple(r) for r in ROWS[1:6]]
-    assert all(0.5 < r[5] <= 1 for r in data[1:])
+    data = sheet(tmp_path / "out.xlsx", "Table 1")
+    assert data[0] == ("PDF ID", "Source File", "Page", "Code", "Item", "Qty", "OCR Confidence")
+    assert [r[3:6] for r in data[1:]] == [tuple(r) for r in ROWS[1:6]]
+    assert all(0.5 < r[6] <= 1 for r in data[1:])
     assert result.ocr_pages == 1 and result.cells_to_review == 15
-    ws = load_workbook(tmp_path / "out.xlsx").active
-    assert ws["C2"].fill.fgColor.rgb.endswith(FILL_REVIEW.fgColor.rgb[-6:])
+    ws = load_workbook(tmp_path / "out.xlsx")["Table 1"]
+    assert ws["D2"].fill.fgColor.rgb.endswith(FILL_REVIEW.fgColor.rgb[-6:])

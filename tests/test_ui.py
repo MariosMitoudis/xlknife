@@ -126,7 +126,7 @@ def test_pdf_page_end_to_end(qtbot, window, write_pdf, tmp_path):
     page.folder.set_path(tmp_path / "in")
     assert page.found.text() == "1 PDF file(s) found"
     page.mode.setCurrentIndex(page.mode.findData(PdfMode.FIELDS))
-    assert "One row per PDF" in page.mode_hint.text()
+    assert "Label: value" in page.mode_hint.text()
     run_and_wait(qtbot, page)
     assert (tmp_path / "in" / "in_pdf.xlsx").exists()
 

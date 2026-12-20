@@ -56,6 +56,7 @@ def write_pdf(tmp_path: Path) -> Callable[..., Path]:
         lines: Sequence[str] = (),
         table: Sequence[Sequence[str]] | None = None,
         ruled: bool = True,
+        more_tables: Sequence[Sequence[Sequence[str]]] = (),
         scanned: bool = False,
         password: str | None = None,
     ) -> Path:
@@ -68,11 +69,11 @@ def write_pdf(tmp_path: Path) -> Callable[..., Path]:
         path.parent.mkdir(parents=True, exist_ok=True)
         doc = SimpleDocTemplate(str(path), pagesize=A4, encrypt=password)
         story: list[object] = [Paragraph(line, getSampleStyleSheet()["Normal"]) for line in lines]
-        if table is not None:
-            t = Table([list(r) for r in table], repeatRows=1)
+        for rows in ([table] if table is not None else []) + list(more_tables):
+            t = Table([list(r) for r in rows], repeatRows=1)
             if ruled:
                 t.setStyle(TableStyle([("GRID", (0, 0), (-1, -1), 0.5, colors.black)]))
-            story.append(t)
+            story += [t, Paragraph("Notes", getSampleStyleSheet()["Normal"])]
         doc.build(story)
         if scanned:
             import pypdfium2 as pdfium
@@ -81,6 +82,89 @@ def write_pdf(tmp_path: Path) -> Callable[..., Path]:
             images = [page.render(scale=200 / 72).to_pil().convert("L") for page in pdf]
             pdf.close()
             images[0].save(path, save_all=True, append_images=images[1:], resolution=200)
+        return path
+
+    return _write
+
+
+@pytest.fixture
+def write_signed_pdf(tmp_path: Path) -> Callable[..., Path]:
+    """A one-page PDF with signed signature fields, as signing software writes them.
+
+    Each signer is a dict of ``cn`` (certificate name) plus optional ``Name``,
+    ``M``, ``Reason`` and ``Location`` entries. The byte range is not real, so
+    the signature would not verify; xlknife only reads it.
+    """
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.hazmat.primitives.serialization import Encoding, pkcs7
+    from cryptography.x509.oid import NameOID
+
+    def pkcs7_blob(cn: str) -> bytes:
+        key = ec.generate_private_key(ec.SECP256R1())
+        name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, cn)])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        cert = (
+            x509.CertificateBuilder()
+            .subject_name(name)
+            .issuer_name(name)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(now)
+            .not_valid_after(now + datetime.timedelta(days=1))
+            .sign(key, hashes.SHA256())
+        )
+        return (
+            pkcs7.PKCS7SignatureBuilder()
+            .set_data(b"signed bytes")
+            .add_signer(cert, key, hashes.SHA256())
+            .sign(Encoding.DER, [pkcs7.PKCS7Options.DetachedSignature])
+        )
+
+    def _write(name: str, signers: Sequence[dict[str, str]]) -> Path:
+        n = len(signers)
+        text = b"BT /F1 12 Tf 72 720 Td (Contract) Tj ET"
+        field_ids = [6 + 2 * i for i in range(n)]
+        objects = [
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R"
+            b" /Resources << /Font << /F1 << /Type /Font /Subtype /Type1"
+            b" /BaseFont /Helvetica >> >> >> >>",
+            b"<< /Length %d >>\nstream\n%s\nendstream" % (len(text), text),
+            b"<< /Fields [" + b" ".join(b"%d 0 R" % f for f in field_ids) + b"] /SigFlags 3 >>",
+        ]
+        for i, signer in enumerate(signers):
+            blob = pkcs7_blob(signer["cn"]) + bytes(256)  # zero padding, as in real files
+            entries = b"".join(
+                b"/%s (%s) " % (k.encode(), v.encode()) for k, v in signer.items() if k != "cn"
+            )
+            objects += [
+                b"<< /FT /Sig /T (Signature%d) /V %d 0 R >>" % (i + 1, field_ids[i] + 1),
+                b"<< /Type /Sig /Filter /Adobe.PPKLite /SubFilter /adbe.pkcs7.detached "
+                + entries
+                + b"/ByteRange [0 0 0 0] /Contents <"
+                + blob.hex().encode()
+                + b"> >>",
+            ]
+        out = bytearray(b"%PDF-1.7\n")
+        offsets = []
+        for number, body in enumerate(objects, start=1):
+            offsets.append(len(out))
+            out += b"%d 0 obj\n" % number + body + b"\nendobj\n"
+        xref = len(out)
+        out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+        out += b"".join(b"%010d 00000 n \n" % o for o in offsets)
+        out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (
+            len(objects) + 1,
+            xref,
+        )
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(bytes(out))
         return path
 
     return _write
