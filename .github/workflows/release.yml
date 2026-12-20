@@ -1,14 +1,35 @@
 name: Release
 
+# A version tag (v1.2.3) builds the package and the Windows exe, then publishes the
+# release with the CHANGELOG section as its notes. A pull request that changes the
+# exe build runs the exe job alone, so a broken build shows up before the tag.
 on:
   push:
     tags: ["v*.*.*"]
+  pull_request:
+    paths: [".github/workflows/release.yml", "scripts/build_exe.ps1", "pyproject.toml"]
 
 permissions:
   contents: write
 
 jobs:
-  build:
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - run: pip install ".[ocr,build]"
+      - run: powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: exe
+          path: dist/xlknife.exe
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: exe
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -19,8 +40,22 @@ jobs:
         run: |
           version=$(python -c "import re,pathlib;print(re.search(r'__version__ = \"(.+?)\"', pathlib.Path('src/xlknife/__init__.py').read_text()).group(1))")
           test "v$version" = "${GITHUB_REF_NAME}" || { echo "Tag ${GITHUB_REF_NAME} != v$version"; exit 1; }
+      - name: Release notes from CHANGELOG
+        run: |
+          python - <<'EOF'
+          import os, pathlib, re
+          version = os.environ["GITHUB_REF_NAME"].removeprefix("v")
+          text = pathlib.Path("CHANGELOG.md").read_text(encoding="utf-8")
+          section = re.search(rf"^## \[{re.escape(version)}\].*?\n(.*?)(?=^## \[|^\[)", text, re.S | re.M)
+          assert section, f"CHANGELOG.md has no section for {version}"
+          pathlib.Path("notes.md").write_text(section.group(1).strip() + "\n", encoding="utf-8")
+          EOF
       - run: pip install build && python -m build
+      - uses: actions/download-artifact@v4
+        with:
+          name: exe
+          path: dist
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
-          generate_release_notes: true
+          body_path: notes.md
