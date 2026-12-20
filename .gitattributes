@@ -2,3 +2,4 @@
 *.png binary
 *.xlsx binary
 *.onnx binary
+*.pdf binary

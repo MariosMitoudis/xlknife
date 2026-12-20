@@ -18,7 +18,9 @@ A tool is three small pieces. Copy an existing one (`split` is the shortest) and
    with `summary_lines()` and `outputs`. Raise `XlknifeError` for anything the user can fix.
    Read files with `io.read_table` / `io.iter_rows` and write cells with `excel.write_cell`
    so values are never altered, and call `io.check_output` so an input is never overwritten.
-2. **Tests**: `tests/test_<tool>.py` against the entry function.
+2. **Tests**: `tests/test_<tool>.py` against the entry function. Real files from other
+   software go in `tests/fixtures/<source>/` with a README and, where possible, the script
+   that made them.
 3. **Page**: `src/xlknife/ui/pages/<tool>_page.py`, a `ToolPage` subclass with `title`,
    `subtitle`, `run_label`, `build_form()` (add `Card`s to `self.body`) and `make_job()`
    (validate the form, return `lambda progress: <entry function>(..., progress)`).

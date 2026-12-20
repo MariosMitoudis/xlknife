@@ -62,6 +62,7 @@ PAGE_COLUMN = "Page"
 PAGES_COLUMN = "Pages"
 SIGNATURES_COLUMN = "Signatures"
 NOTE_COLUMN = "Note"
+TABLE_PAGES_COLUMN = "Table Pages"
 CONFIDENCE_COLUMN = "OCR Confidence"
 # Column names the tool writes itself; a PDF's own header or label never replaces them.
 RESERVED = (
@@ -306,6 +307,8 @@ class _Reader:
                     if page.chars:
                         yield self._text_page(page, i + 1)
                         continue
+                    if not any(page.objects.values()):
+                        continue  # a blank page: nothing to read, even with OCR
                     engine = self._ocr()
                     if engine is None:
                         self.result.pages_needing_ocr += 1
@@ -343,30 +346,90 @@ class _Found:
     tables: list[tuple[tuple[str, ...], list[Record]]] = field(default_factory=list)
 
 
+@dataclass
+class _Table:
+    """One table as printed, possibly over several pages, before it becomes records."""
+
+    head: list[list[str]]  # the header row(s) as printed
+    rows: list[tuple[int, Row]] = field(default_factory=list)  # (page number, cells)
+    page_tops: set[int] = field(default_factory=set)  # rows that open a continued page
+    head_known: bool = False  # True once a repeated header has shown how many rows it has
+
+
+# shortcut: up to 3 header rows are recognised; raise it if real tables use more.
+MAX_HEADER_ROWS = 3
+
+
 def _tables(pages: Iterator[_Page]) -> _Found:
-    tables: list[tuple[list[str], list[Record]]] = []
+    tables: list[_Table] = []
     for page in pages:
-        found = page.ruled_tables or [words_to_table(page.words)]
-        for n, rows in enumerate(found):
+        for n, rows in enumerate(page.ruled_tables or [words_to_table(page.words)]):
             if not rows:
                 continue
-            first = [c.text for c in rows[0]]
-            header = tables[-1][0] if tables else None
-            if header is not None and first == header:
-                rows = rows[1:]  # header repeated at the top of a new page
-            elif header is None or n > 0 or len(first) != len(header):
-                header = dedupe_headers([*RESERVED, *dedupe_headers(first)])[len(RESERVED) :]
-                tables.append((header, []))
+            texts = [[c.text for c in row] for row in rows]
+            table = tables[-1] if tables else None
+            if table is not None and n == 0 and texts[0] == table.head[0]:
+                # A table goes on over a page only where its header repeats, as Word does it.
+                rows = rows[_repeated_header_rows(table, texts) :]
+                if rows:
+                    table.page_tops.add(len(table.rows))
+            else:
+                table = _Table([texts[0]])
+                tables.append(table)
                 rows = rows[1:]
-            # else: the first table on this page continues the last one, without a header
-            for row in rows:
-                if [c.text for c in row] == header:
-                    continue  # repeated header inside a ruled table
-                cells = dict(zip(header, row, strict=False))
-                tables[-1][1].append({PAGE_COLUMN: Cell(str(page.number)), **cells})
-    return _Found(
-        {"Tables": Cell(str(len(tables)))}, [(tuple(header), rows) for header, rows in tables]
-    )
+            table.rows += [
+                (page.number, row)
+                for row in rows
+                if [c.text for c in row] != table.head[0]  # header repeated inside a table
+            ]
+    finished = [_finish(table) for table in tables]
+    finished = [(header, rows) for header, rows in finished if rows]
+    return _Found({"Tables": Cell(str(len(finished)))}, finished)
+
+
+def _repeated_header_rows(table: _Table, texts: list[list[str]]) -> int:
+    """How many rows at the top of a continued page repeat the table's header.
+
+    The first repeat shows how deep the header is: a row that repeats the
+    table's first data row as well was a header row all along.
+    """
+    if not table.head_known:
+        table.head_known = True
+        while (
+            len(table.head) < min(MAX_HEADER_ROWS, len(texts))
+            and table.rows
+            and [c.text for c in table.rows[0][1]] == texts[len(table.head)]
+        ):
+            table.head.append([c.text for c in table.rows.pop(0)[1]])
+    depth = len(table.head)
+    return depth if texts[:depth] == table.head else 1
+
+
+def _finish(table: _Table) -> tuple[tuple[str, ...], list[Record]]:
+    """Name the columns and join rows that a page break cut in two."""
+    # Columns filled in every row but the page tops. A page-top row missing one of
+    # them is the rest of a row the page broke: Word moves only the long cells over.
+    others = [row for i, (_, row) in enumerate(table.rows) if i not in table.page_tops]
+    width = len(table.head[0])
+    required = [c for c in range(width) if others and all(r[c].text for r in others)]
+    rows: list[tuple[int, Row]] = []
+    for i, (page, row) in enumerate(table.rows):
+        if i in table.page_tops and rows and any(not row[c].text for c in required):
+            start, before = rows[-1]
+            rows[-1] = (start, [_join(a, b) for a, b in zip(before, row, strict=False)])
+        else:
+            rows.append((page, row))
+    names = [" ".join(t for t in column if t) for column in zip(*table.head, strict=False)]
+    header = dedupe_headers([*RESERVED, *dedupe_headers(names)])[len(RESERVED) :]
+    records = [
+        {PAGE_COLUMN: Cell(str(page)), **dict(zip(header, row, strict=False))} for page, row in rows
+    ]
+    return tuple(header), records
+
+
+def _join(top: Cell, rest: Cell) -> Cell:
+    text = "\n".join(t for t in (top.text, rest.text) if t)
+    return Cell(text, _min(top, rest.confidence))
 
 
 def _fields(pages: Iterator[_Page]) -> _Found:
@@ -452,6 +515,14 @@ def pdf_to_excel(
         )
         for header, rows in found.tables:
             details.setdefault(header, []).extend({**key, **row} for row in rows)
+        if options.mode is PdfMode.TABLES:
+            sheet_numbers = {header: n for n, header in enumerate(details, start=1)}
+            pdf_rows[-1][TABLE_PAGES_COLUMN] = Cell(
+                "; ".join(
+                    f"Table {sheet_numbers[header]} (p. {_page_range(rows)})"
+                    for header, rows in found.tables
+                )
+            )
 
     sheets: dict[str, tuple[list[str], list[Record]]] = {MAIN_SHEET: (_columns(pdf_rows), pdf_rows)}
     for n, (header, rows) in enumerate(details.items(), start=1):
@@ -467,6 +538,12 @@ def pdf_to_excel(
     result.sheets_written = len(sheets)
     progress(100, "Done")
     return result
+
+
+def _page_range(rows: list[Record]) -> str:
+    pages = [int(row[PAGE_COLUMN].text) for row in rows]
+    first, last = min(pages), max(pages)
+    return str(first) if first == last else f"{first}-{last}"
 
 
 def _columns(rows: list[Record]) -> list[str]:
