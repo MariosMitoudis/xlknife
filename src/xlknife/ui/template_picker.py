@@ -1,7 +1,8 @@
 """Window for drawing a PDF template: drag boxes over values and name each column.
 
 The page is drawn at ``SCALE`` pixels per PDF point, so a box in the scene divided
-by ``SCALE`` is the box in PDF points that ``core.template`` stores.
+by ``SCALE`` is the box in PDF points that ``core.template`` stores. Zoom only
+changes the view, never the scene, so it never touches box coordinates.
 """
 
 from __future__ import annotations
@@ -10,7 +11,17 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QBrush, QColor, QImage, QMouseEvent, QPen, QPixmap
+from PyQt6.QtGui import (
+    QBrush,
+    QColor,
+    QImage,
+    QKeySequence,
+    QMouseEvent,
+    QPen,
+    QPixmap,
+    QShortcut,
+    QWheelEvent,
+)
 from PyQt6.QtWidgets import (
     QAbstractItemView,
     QDialog,
@@ -38,6 +49,8 @@ from xlknife.ui.theme import P
 
 SCALE = 1.5  # pixels per PDF point: an A4 page is about 890 x 1260 pixels
 MIN_DRAG = 4  # pixels; a shorter drag is a click, not a box
+SHARPNESS = 2  # the page is rendered this many times finer, so zooming in stays crisp
+MIN_ZOOM, MAX_ZOOM, ZOOM_STEP = 0.25, 4.0, 1.25
 TEMPLATE_FILTER = "xlknife template (*.json)"
 
 NAME, PAGE, READS = range(3)
@@ -47,6 +60,7 @@ class PageView(QGraphicsView):
     """Shows one page; a left-button drag draws a box and emits it in scene pixels."""
 
     box_drawn = pyqtSignal(QRectF)
+    zoom_changed = pyqtSignal(float)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -56,6 +70,28 @@ class PageView(QGraphicsView):
         self.setCursor(Qt.CursorShape.CrossCursor)
         self._start: QPointF | None = None
         self._rubber: QGraphicsRectItem | None = None
+        self.zoom = 1.0
+
+    def set_zoom(self, zoom: float) -> None:
+        zoom = max(MIN_ZOOM, min(zoom, MAX_ZOOM))
+        self.scale(zoom / self.zoom, zoom / self.zoom)
+        self.zoom = zoom
+        self.zoom_changed.emit(zoom)
+
+    def fit_width(self) -> None:
+        page_width = self.sceneRect().width()
+        if page_width:
+            self.set_zoom((self.width() - 30) / page_width)  # 30: scrollbar and frame
+
+    def wheelEvent(self, event: QWheelEvent | None) -> None:
+        # Ctrl + wheel zooms around the mouse, as in a browser or PDF reader.
+        if event is not None and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorUnderMouse)
+            step = ZOOM_STEP if event.angleDelta().y() > 0 else 1 / ZOOM_STEP
+            self.set_zoom(self.zoom * step)
+            self.setTransformationAnchor(QGraphicsView.ViewportAnchor.AnchorViewCenter)
+            return
+        super().wheelEvent(event)
 
     def mousePressEvent(self, event: QMouseEvent | None) -> None:
         if event is not None and event.button() == Qt.MouseButton.LeftButton:
@@ -119,11 +155,29 @@ class TemplatePicker(QDialog):
         nav.addWidget(self.page_label)
         nav.addWidget(self.next_button)
         nav.addStretch(1)
+        self.zoom_out_button = QPushButton("-")
+        self.zoom_in_button = QPushButton("+")
+        self.fit_button = QPushButton("Fit width")
+        self.zoom_label = QLabel("100%")
+        self.zoom_out_button.setToolTip("Zoom out (Ctrl + mouse wheel, Ctrl+-)")
+        self.zoom_in_button.setToolTip("Zoom in (Ctrl + mouse wheel, Ctrl++)")
+        self.zoom_out_button.clicked.connect(lambda: self.view.set_zoom(self.view.zoom / ZOOM_STEP))
+        self.zoom_in_button.clicked.connect(lambda: self.view.set_zoom(self.view.zoom * ZOOM_STEP))
+        self.fit_button.clicked.connect(self.view.fit_width)
+        self.view.zoom_changed.connect(lambda z: self.zoom_label.setText(f"{round(z * 100)}%"))
+        for keys, button in (
+            (QKeySequence.StandardKey.ZoomIn, self.zoom_in_button),
+            (QKeySequence.StandardKey.ZoomOut, self.zoom_out_button),
+        ):
+            QShortcut(keys, self, button.click)
+        for w in (self.zoom_out_button, self.zoom_label, self.zoom_in_button, self.fit_button):
+            nav.addWidget(w)
         hint = QLabel("Drag over a value to add a field. Each field becomes a column.")
         hint.setObjectName("Hint")
-        nav.addWidget(hint)
+        hint.setWordWrap(True)
         left = QVBoxLayout()
         left.addLayout(nav)
+        left.addWidget(hint)
         left.addWidget(self.view, 1)
 
         self.table = QTableWidget(0, 3)
@@ -139,13 +193,15 @@ class TemplatePicker(QDialog):
         self.delete_button.clicked.connect(self._delete)
         self.save_button = QPushButton("Save template...")
         self.save_button.clicked.connect(self._save)
+        self.load_button = QPushButton("Load template...")
+        self.load_button.clicked.connect(self._load)
         self.use_button = QPushButton("Use these fields")
         self.use_button.setObjectName("Primary")
         self.use_button.clicked.connect(self._use)
         cancel = QPushButton("Cancel")
         cancel.clicked.connect(self.reject)
         buttons = QHBoxLayout()
-        for b in (self.delete_button, self.save_button):
+        for b in (self.delete_button, self.load_button, self.save_button):
             buttons.addWidget(b)
         buttons.addStretch(1)
         buttons.addWidget(cancel)
@@ -158,6 +214,12 @@ class TemplatePicker(QDialog):
         layout.addLayout(left, 3)
         layout.addLayout(right, 2)
 
+        self.set_template(template)
+
+    def set_template(self, template: Template | None) -> None:
+        """Replace every field with ``template``'s; fields past the PDF's last page are dropped."""
+        self.drawn.clear()
+        self.table.setRowCount(0)
         for f in template.fields if template else ():
             if f.page <= self.preview.page_count:
                 self._append(f)
@@ -170,14 +232,17 @@ class TemplatePicker(QDialog):
     # -- pages and boxes --------------------------------------------------------
     def show_page(self, number: int) -> None:
         self.page = max(1, min(number, self.preview.page_count))
-        image = self.preview.image(self.page, SCALE)
+        image = self.preview.image(self.page, SCALE * SHARPNESS)
         data = image.tobytes("raw", "RGB")
         width, height = image.width, image.height
         qimage = QImage(data, width, height, 3 * width, QImage.Format.Format_RGB888)
         scene = self.view.page_scene
         scene.clear()
-        scene.addPixmap(QPixmap.fromImage(qimage.copy()))
-        scene.setSceneRect(0, 0, image.width, image.height)
+        pixmap = scene.addPixmap(QPixmap.fromImage(qimage.copy()))
+        assert pixmap is not None
+        pixmap.setScale(1 / SHARPNESS)  # back to SCALE pixels per point in the scene
+        pixmap.setTransformationMode(Qt.TransformationMode.SmoothTransformation)
+        scene.setSceneRect(0, 0, width / SHARPNESS, height / SHARPNESS)
         for i, d in enumerate(self.drawn):
             if d.field.page == self.page:
                 self._paint(i)
@@ -284,6 +349,17 @@ class TemplatePicker(QDialog):
         )
         if path:
             template.save(Path(path))
+
+    def _load(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Load template", str(self.preview.path.parent), TEMPLATE_FILTER
+        )
+        if not path:
+            return
+        try:
+            self.set_template(Template.load(Path(path)))
+        except XlknifeError as exc:
+            QMessageBox.warning(self, "Load template", str(exc))
 
     def _use(self) -> None:
         if self._checked() is not None:

@@ -18,7 +18,7 @@ def template(*names: str, page: int = 1) -> Template:
 
 def run(tmp_path: Path, tpl: Template) -> list[tuple]:
     pdf_to_excel(
-        tmp_path / "in", tmp_path / "out.xlsx", PdfOptions(mode=PdfMode.TEMPLATE, template=tpl)
+        tmp_path / "in", tmp_path / "out.xlsx", PdfOptions(modes=(PdfMode.TEMPLATE,), template=tpl)
     )
     return list(load_workbook(tmp_path / "out.xlsx")["PDFs"].iter_rows(values_only=True))
 
@@ -72,7 +72,7 @@ def test_box_on_a_page_the_pdf_lacks_is_empty(write_invoice, tmp_path):
 def test_template_mode_needs_fields(write_invoice, tmp_path):
     write_invoice("in/a.pdf", "0001", "$1.00")
     with pytest.raises(XlknifeError, match="Pick the fields"):
-        pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx", PdfOptions(mode=PdfMode.TEMPLATE))
+        pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx", PdfOptions(modes=(PdfMode.TEMPLATE,)))
     with pytest.raises(XlknifeError, match="adds itself"):
         run(tmp_path, Template((Field("Pages", 1, (0, 0, 9, 9)),)))
 
@@ -108,3 +108,40 @@ def test_a_bad_template_file_is_reported(tmp_path, text):
 def test_template_names_are_checked(names, message):
     with pytest.raises(XlknifeError, match=message):
         Template(tuple(Field(n, 1, (0, 0, 1, 1)) for n in names)).check()
+
+
+# -- several modes in one run -------------------------------------------------- #
+def test_one_run_reads_every_mode_from_one_pass(write_pdf, tmp_path, monkeypatch):
+    path = write_pdf("in/a.pdf", ["Total: 0021"], table=[["Code", "Qty"], ["021", "5"]])
+    with pdfplumber.open(path) as pdf:
+        word = next(w for w in pdf.pages[0].extract_words() if w["text"] == "0021")
+    box = (word["x0"] - 2, word["top"] - 2, word["x1"] + 2, word["bottom"] + 2)
+    opened = []
+    real_pages = pdf_module._Reader.pages
+
+    def counting_pages(self, path, on_page):
+        opened.append(path.name)
+        return real_pages(self, path, on_page)
+
+    monkeypatch.setattr(pdf_module._Reader, "pages", counting_pages)
+    pdf_to_excel(
+        tmp_path / "in",
+        tmp_path / "out.xlsx",
+        PdfOptions(modes=tuple(PdfMode), template=Template((Field("Total", 1, box),))),
+    )
+    assert opened == ["a.pdf"]  # one pass, however many modes
+    wb = load_workbook(tmp_path / "out.xlsx")
+    assert wb.sheetnames == ["PDFs", "Table 1", "Text"]
+    header, row = wb["PDFs"].iter_rows(values_only=True)
+    found = dict(zip(header, row, strict=True))
+    assert found["Tables"] == "1" and found["Table Pages"] == "Table 1 (p. 1)"
+    assert found["Total"] == "0021"  # from Fields
+    assert found["Total (2)"] == "0021"  # from the template box: same name, kept apart
+    assert int(found["Lines"]) >= 3
+    assert list(wb["Table 1"].iter_rows(values_only=True))[1][3:] == ("021", "5")
+
+
+def test_no_mode_is_refused(write_pdf, tmp_path):
+    write_pdf("in/a.pdf", ["x"])
+    with pytest.raises(XlknifeError, match="at least one"):
+        pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx", PdfOptions(modes=()))

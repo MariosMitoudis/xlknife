@@ -130,7 +130,7 @@ def test_borderless_table(write_pdf, tmp_path):
 def test_fields_mode_one_row_per_pdf(write_pdf, tmp_path):
     write_pdf("in/a.pdf", ["Invoice No: 0021", "Total: 1.234,50", "Pages: 3", "Thanks!"])
     write_pdf("in/b.pdf", ["Invoice No: 0022", "Due: 2026-02-01"])
-    pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx", PdfOptions(mode=PdfMode.FIELDS))
+    pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx", PdfOptions(modes=(PdfMode.FIELDS,)))
     assert sheet(tmp_path / "out.xlsx") == [
         ("PDF ID", "Source File", "Pages", "Signatures", "Invoice No", "Total", "Pages (2)", "Due"),
         ("PDF-0001", "a.pdf", "1", None, "0021", "1.234,50", "3", None),
@@ -152,7 +152,7 @@ def test_text_mode_handles_greek(write_pdf, tmp_path):
         pytest.skip("needs a font with Greek glyphs")
     pdfmetrics.registerFont(TTFont("ArialGreek", str(font)))
     write_pdf("in/a.pdf", ['<font name="ArialGreek">Καρέκλα γραφείου 0012</font>', "Line two"])
-    pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx", PdfOptions(mode=PdfMode.TEXT))
+    pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx", PdfOptions(modes=(PdfMode.TEXT,)))
     assert sheet(tmp_path / "out.xlsx")[1][4] == "2"
     assert sheet(tmp_path / "out.xlsx", "Text")[1:] == [
         ("PDF-0001", "a.pdf", "1", "1", "Καρέκλα γραφείου 0012"),
@@ -168,7 +168,7 @@ def test_signatures_are_listed_on_the_pdf_row(write_signed_pdf, tmp_path):
             {"cn": "Acme Ltd", "Name": "ignored, the certificate wins", "Location": "Athens"},
         ],
     )
-    pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx", PdfOptions(mode=PdfMode.FIELDS))
+    pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx", PdfOptions(modes=(PdfMode.FIELDS,)))
     assert sheet(tmp_path / "out.xlsx")[1][3] == (
         "Signer: Maria Papadopoulou; Signed: 2026-03-23 23:15:27 +02:00; Reason: Approved\n"
         "Signer: Acme Ltd; Location: Athens"
@@ -179,7 +179,9 @@ def test_bad_pdfs_are_skipped_and_named(write_pdf, tmp_path):
     write_pdf("in/good.pdf", ["Total: 5"])
     write_pdf("in/locked.pdf", ["Total: 6"], password="secret")
     (tmp_path / "in" / "broken.pdf").write_bytes(b"not a pdf")
-    result = pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx", PdfOptions(mode=PdfMode.FIELDS))
+    result = pdf_to_excel(
+        tmp_path / "in", tmp_path / "out.xlsx", PdfOptions(modes=(PdfMode.FIELDS,))
+    )
     assert result.files_read == 1
     reasons = dict((p.name, why) for p, why in result.skipped)
     assert set(reasons) == {"broken.pdf", "locked.pdf"}
@@ -205,7 +207,7 @@ def test_empty_folder_and_missing_folder(tmp_path):
 def test_same_name_in_two_subfolders_gets_two_ids(write_pdf, tmp_path):
     write_pdf("in/2025/a.pdf", ["Total: 5"])
     write_pdf("in/2026/a.pdf", ["Total: 6"])
-    options = PdfOptions(mode=PdfMode.FIELDS, recursive=True)
+    options = PdfOptions(modes=(PdfMode.FIELDS,), recursive=True)
     pdf_to_excel(tmp_path / "in", tmp_path / "out.xlsx", options)
     assert [r[:2] for r in sheet(tmp_path / "out.xlsx")[1:]] == [
         ("PDF-0001", str(Path("2025") / "a.pdf")),

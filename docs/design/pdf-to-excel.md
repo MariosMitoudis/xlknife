@@ -66,13 +66,17 @@ The scripts are reproducible and should become test fixtures.
 
 ## Proposed design
 
-### Modes: the user picks one per run
+### Modes: the user ticks any mix of them
 
 | Mode | Output | Typical folder |
 |---|---|---|
 | **Tables** | Each distinct table header gets its own sheet (`Table 1`, `Table 2`...); the same table from many PDFs shares one sheet | reports, statements, price lists |
 | **Fields** | Each `Label: value` pair becomes a column on the PDF's row | invoices, forms, certificates |
 | **Text** | Every line on a `Text` sheet, with the raw text | anything else, a safe fallback |
+| **Template** | Each box drawn on the first PDF becomes a column on the PDF's row (`pdf-template.md`) | one layout, such as one supplier's invoices |
+
+Each PDF is read once, OCR included, and every ticked mode works from the same pages.
+Columns come in the order of this table; a name two modes share gets `(2)` on the second.
 
 Whatever the mode, the `PDFs` sheet has **exactly one row per PDF**: a generated `PDF ID`
 (`PDF-0001`...), `Source File`, `Pages` and `Signatures`, then the mode's columns (table or
@@ -133,8 +137,8 @@ Without the OCR extra, scanned pages are reported as "needs OCR", not silently s
 
 ## Open questions
 
-1. ~~Mode per run, or saved templates per layout?~~ Decided: **mode per run**. Templates
-   stay a possible later feature.
+1. ~~Mode per run, or saved templates per layout?~~ First decided as one mode per run;
+   now any mix of modes in one run, templates included.
 2. Which languages besides English and Greek? Others RapidOCR supports can be added by
    bundling their model.
 3. ~~OCR optional or always installed?~~ Optional extra, as proposed.
