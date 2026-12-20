@@ -58,6 +58,15 @@ def test_words_to_table_splits_an_ocr_box_spanning_two_columns_but_not_a_title()
     assert rows[1][2].confidence == 0.9
 
 
+def test_close_ocr_boxes_stay_separate_cells():
+    # Padded OCR boxes 8pt apart, as on Linux CI: joining them would merge columns.
+    def box(x0, x1, text):
+        return Word(x0, x1, 0, 17, text, 0.99)
+
+    line = group_lines([box(228, 256, "0004"), box(264, 339, "Widget model 4"), box(346, 356, "4")])
+    assert [s.cell.text for s in pdf_module._cells(line[0])] == ["0004", "Widget model 4", "4"]
+
+
 def test_parse_fields():
     lines = [
         [Cell("Invoice No: 0021")],
@@ -111,8 +120,13 @@ def test_text_mode_handles_greek(write_pdf, tmp_path):
     from reportlab.pdfbase import pdfmetrics
     from reportlab.pdfbase.ttfonts import TTFont
 
-    font = Path("C:/Windows/Fonts/arial.ttf")
-    if not font.exists():
+    candidates = [
+        "C:/Windows/Fonts/arial.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/System/Library/Fonts/Supplemental/Arial.ttf",
+    ]
+    font = next((Path(c) for c in candidates if Path(c).exists()), None)
+    if font is None:
         pytest.skip("needs a font with Greek glyphs")
     pdfmetrics.registerFont(TTFont("ArialGreek", str(font)))
     write_pdf("in/a.pdf", ['<font name="ArialGreek">Καρέκλα γραφείου 0012</font>', "Line two"])
