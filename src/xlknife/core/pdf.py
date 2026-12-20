@@ -13,6 +13,8 @@ digital signatures. The user picks one mode per run for the rest:
   every row keyed by ``PDF ID``; the same table from many files shares a sheet
 * **Fields**: one column per ``Label: value`` pair on the file's own row
 * **Text**: every line on a ``Text`` sheet, keyed by ``PDF ID``
+* **Template**: boxes the user drew on one PDF, read from every PDF; one
+  column per box on the file's row (``core/template.py``)
 
 OCR text is never presented as certain: every row from a scanned page carries
 its lowest OCR confidence, and doubtful cells are highlighted for review.
@@ -26,7 +28,9 @@ import statistics
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from enum import Enum
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pdfplumber
@@ -51,6 +55,7 @@ from xlknife.core.io import (
 )
 from xlknife.core.ocr import OcrEngine, OcrLanguage, Word, ocr_available
 from xlknife.core.signatures import read_signatures
+from xlknife.core.template import Box, Template
 
 # 2x misread 2 of 60 table rows in testing, 3x read all of them correctly.
 RENDER_SCALE = 3.0
@@ -80,6 +85,7 @@ class PdfMode(str, Enum):
     TABLES = "Tables"
     FIELDS = "Fields"
     TEXT = "Text"
+    TEMPLATE = "Template"
 
 
 @dataclass(frozen=True)
@@ -88,6 +94,7 @@ class PdfOptions:
     recursive: bool = False
     ocr_language: OcrLanguage = OcrLanguage.LATIN
     review_below: float = 0.90  # OCR confidence under which a cell is highlighted
+    template: Template | None = None  # the boxes to read, for PdfMode.TEMPLATE
 
 
 @dataclass(frozen=True)
@@ -304,6 +311,8 @@ class _Reader:
             try:
                 for i, page in enumerate(pdf.pages):
                     on_page(i, total)
+                    if self._skip(i + 1):
+                        continue
                     if page.chars:
                         yield self._text_page(page, i + 1)
                         continue
@@ -321,10 +330,15 @@ class _Reader:
                 if rendered is not None:
                     rendered.close()
 
+    def _skip(self, number: int) -> bool:
+        """A template only needs the pages its boxes are on; skip the rest, OCR included."""
+        template = self.options.template
+        if self.options.mode is not PdfMode.TEMPLATE or template is None:
+            return False
+        return all(f.page != number for f in template.fields)
+
     def _text_page(self, page: pdfplumber.page.Page, number: int) -> _Page:
-        words = [
-            Word(w["x0"], w["x1"], w["top"], w["bottom"], w["text"]) for w in page.extract_words()
-        ]
+        words = straight_words(page) if self.options.mode is PdfMode.TEMPLATE else _words(page)
         ruled: list[list[Row]] = []
         if self.options.mode is PdfMode.TABLES:
             for table in page.extract_tables():
@@ -455,6 +469,92 @@ def _text(pages: Iterator[_Page]) -> _Found:
     return _Found({"Lines": Cell(str(len(records)))}, [(("Line", "Text"), records)])
 
 
+def _boxes(template: Template, pages: Iterator[_Page]) -> _Found:
+    values = {f.name: Cell("") for f in template.fields}  # a page the PDF lacks stays empty
+    for page in pages:
+        for f in template.fields:
+            if f.page == page.number:
+                values[f.name] = read_box(page.words, f.box)
+    return _Found(values)
+
+
+def read_box(words: list[Word], box: Box) -> Cell:
+    """The text whose words have their centre inside ``box``, one line per printed line.
+
+    Going by the centre lets a box drawn a little too small or too large still
+    read whole words, and never half of a neighbouring one.
+    """
+    x0, top, x1, bottom = box
+    inside = [
+        w
+        for w in words
+        if x0 <= (w.x0 + w.x1) / 2 <= x1 and top <= (w.top + w.bottom) / 2 <= bottom
+    ]
+    lines = [" ".join(w.text for w in line) for line in group_lines(inside)]
+    confidence = min((w.confidence for w in inside if w.confidence is not None), default=None)
+    return Cell("\n".join(lines), confidence)
+
+
+def straight_words(page: pdfplumber.page.Page) -> list[Word]:
+    """Words of the text layer, leaving out turned text such as a diagonal watermark.
+
+    pdfplumber's ``upright`` flag misses text at 45 degrees, so the character's
+    text matrix is checked instead: straight text has nothing in its middle two values.
+    """
+    straight = page.filter(
+        lambda o: o.get("object_type") != "char" or (o["matrix"][1] == 0 == o["matrix"][2])
+    )
+    return _words(straight)
+
+
+def _words(page: Any) -> list[Word]:
+    return [Word(w["x0"], w["x1"], w["top"], w["bottom"], w["text"]) for w in page.extract_words()]
+
+
+class PdfPreview:
+    """One PDF opened for the template picker: page images and the words on them.
+
+    Words are read the same way as during extraction, OCR included, and kept per
+    page, so a scanned page is read once however many boxes are drawn on it.
+    """
+
+    def __init__(self, path: Path, language: OcrLanguage = OcrLanguage.LATIN) -> None:
+        self.path = Path(path)
+        self._plumber = pdfplumber.open(self.path)
+        self._pdfium = pdfium.PdfDocument(str(self.path))
+        self._language = language
+        self._words: dict[int, list[Word]] = {}
+        self.page_count = len(self._plumber.pages)
+
+    def page_size(self, number: int) -> tuple[float, float]:
+        page = self._plumber.pages[number - 1]
+        return float(page.width), float(page.height)
+
+    def image(self, number: int, scale: float) -> Any:
+        """The page as a PIL image, ``scale`` pixels per PDF point."""
+        return self._pdfium[number - 1].render(scale=scale).to_pil().convert("RGB")
+
+    def words(self, number: int) -> list[Word]:
+        if number not in self._words:
+            page = self._plumber.pages[number - 1]
+            if page.chars:
+                self._words[number] = straight_words(page)
+            elif ocr_available() and any(page.objects.values()):
+                image = self.image(number, RENDER_SCALE)
+                engine = OcrEngine(self._language)
+                self._words[number] = engine.read(np.asarray(image), RENDER_SCALE)
+            else:
+                self._words[number] = []
+        return self._words[number]
+
+    def is_scanned(self, number: int) -> bool:
+        return not self._plumber.pages[number - 1].chars
+
+    def close(self) -> None:
+        self._plumber.close()
+        self._pdfium.close()
+
+
 _MODES = {
     PdfMode.TABLES: _tables,
     PdfMode.FIELDS: _fields,
@@ -477,6 +577,13 @@ def pdf_to_excel(
     if not files:
         raise XlknifeError("No PDF files found in that folder.")
     check_output(output, files)
+    read_pages = _MODES.get(options.mode)
+    if options.mode is PdfMode.TEMPLATE:
+        if options.template is None:
+            raise XlknifeError("Pick the fields to extract first, or load a template.")
+        options.template.check(RESERVED)
+        read_pages = partial(_boxes, options.template)
+    assert read_pages is not None
 
     result = PdfResult(output)
     reader = _Reader(options, result)
@@ -495,7 +602,7 @@ def pdf_to_excel(
             )
 
         try:
-            found = _MODES[options.mode](reader.pages(path, on_page))
+            found = read_pages(reader.pages(path, on_page))
         except XlknifeError:
             raise
         except Exception as exc:  # one unreadable PDF should not sink the batch

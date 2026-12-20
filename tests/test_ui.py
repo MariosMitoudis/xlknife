@@ -186,3 +186,100 @@ def test_theme_applies(qapp):
 
     apply_theme(qapp)
     assert P.accent in qapp.styleSheet()
+
+
+# -- PDF template picker ------------------------------------------------------- #
+def drag(view, box):
+    """Draw a box (PDF points) on the page view with real mouse events."""
+    from PyQt6.QtCore import QEvent, QPointF, Qt
+    from PyQt6.QtGui import QMouseEvent
+    from PyQt6.QtWidgets import QApplication
+
+    from xlknife.ui.template_picker import SCALE
+
+    x0, top, x1, bottom = box
+    view.centerOn(QPointF((x0 + x1) / 2 * SCALE, (top + bottom) / 2 * SCALE))
+    start = view.mapFromScene(QPointF(x0 * SCALE, top * SCALE))
+    end = view.mapFromScene(QPointF(x1 * SCALE, bottom * SCALE))
+    left, none = Qt.MouseButton.LeftButton, Qt.MouseButton.NoButton
+    for kind, point, buttons in (
+        (QEvent.Type.MouseButtonPress, start, left),
+        (QEvent.Type.MouseMove, end, left),
+        (QEvent.Type.MouseButtonRelease, end, none),
+    ):
+        event = QMouseEvent(
+            kind, QPointF(point), QPointF(point), left, buttons, Qt.KeyboardModifier.NoModifier
+        )
+        QApplication.sendEvent(view.viewport(), event)
+
+
+def test_template_picker_draws_names_and_deletes_fields(qtbot, write_invoice):
+    from conftest import INVOICE_BOXES
+    from xlknife.ui.template_picker import NAME, TemplatePicker
+
+    path = write_invoice("a.pdf", "0021", "$93.50", notes="Deliver Monday")
+    picker = TemplatePicker(path)
+    qtbot.addWidget(picker)
+    picker.show()
+    drag(picker.view, INVOICE_BOXES["Invoice No"])
+    drag(picker.view, INVOICE_BOXES["Customer"])
+    drag(picker.view, (300, 500, 301, 501))  # a click, not a box: ignored
+    assert [d.reads for d in picker.drawn] == [
+        "0021",
+        "Test Business\n123 Somewhere St\nMelbourne 3000",
+    ]
+    picker.table.item(0, NAME).setText("Invoice No")
+    picker.next_button.click()
+    assert picker.page_label.text() == "Page 2 of 2"
+    drag(picker.view, INVOICE_BOXES["Notes"])
+    tpl = picker.template()
+    assert [(f.name, f.page) for f in tpl.fields] == [
+        ("Invoice No", 1),
+        ("Field 2", 1),
+        ("Field 3", 2),
+    ]
+    assert picker.drawn[2].reads == "Deliver Monday"
+    picker.table.selectRow(1)  # jumps back to page 1
+    assert picker.page == 1
+    picker.delete_button.click()
+    assert [f.name for f in picker.template().fields] == ["Invoice No", "Field 3"]
+    picker.use_button.click()
+    assert picker.result() == picker.DialogCode.Accepted
+
+
+def test_template_picker_refuses_duplicate_names(qtbot, write_invoice, monkeypatch):
+    from conftest import INVOICE_BOXES
+    from xlknife.ui import template_picker
+    from xlknife.ui.template_picker import NAME, TemplatePicker
+
+    warnings = []
+    monkeypatch.setattr(template_picker.QMessageBox, "warning", lambda *a: warnings.append(a[2]))
+    picker = TemplatePicker(write_invoice("a.pdf", "1", "2"))
+    qtbot.addWidget(picker)
+    picker.show()
+    drag(picker.view, INVOICE_BOXES["Invoice No"])
+    drag(picker.view, INVOICE_BOXES["Total"])
+    picker.table.item(1, NAME).setText("Field 1")
+    picker.use_button.click()
+    assert "Two fields" in warnings[0] and picker.result() != picker.DialogCode.Accepted
+
+
+def test_pdf_page_template_mode_end_to_end(qtbot, window, write_invoice, tmp_path):
+    from openpyxl import load_workbook
+
+    from conftest import INVOICE_BOXES
+    from xlknife.core.pdf import PdfMode
+    from xlknife.core.template import Field, Template
+
+    page = page_of(window, "PdfPage")
+    write_invoice("in/a.pdf", "0021", "$93.50")
+    page.folder.set_path(tmp_path / "in")
+    assert page.template_card.isHidden()
+    page.mode.setCurrentIndex(page.mode.findData(PdfMode.TEMPLATE))
+    assert not page.template_card.isHidden()
+    run_and_wait(qtbot, page, expected="Pick the fields to extract first, or load a template.")
+    page.set_template(Template((Field("Total", 1, INVOICE_BOXES["Total"]),)))
+    assert page.template_status.text() == "1 field(s): Total"
+    run_and_wait(qtbot, page)
+    rows = list(load_workbook(tmp_path / "in" / "in_pdf.xlsx")["PDFs"].iter_rows(values_only=True))
+    assert rows[1][-1] == "$93.50"

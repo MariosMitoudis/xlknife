@@ -1,11 +1,25 @@
 from __future__ import annotations
 
-from PyQt6.QtWidgets import QCheckBox, QComboBox, QLabel
+from pathlib import Path
+
+from PyQt6.QtWidgets import (
+    QCheckBox,
+    QComboBox,
+    QDialog,
+    QFileDialog,
+    QHBoxLayout,
+    QLabel,
+    QMessageBox,
+    QPushButton,
+    QWidget,
+)
 
 from xlknife.core.io import XlknifeError, find_files
 from xlknife.core.ocr import OcrLanguage, ocr_available
 from xlknife.core.pdf import PdfMode, PdfOptions, pdf_to_excel
+from xlknife.core.template import Template
 from xlknife.ui.pages.base import ToolPage, require_output
+from xlknife.ui.template_picker import TEMPLATE_FILTER, TemplatePicker
 from xlknife.ui.widgets import EXCEL_FILTER, Card, PathPicker, PickMode
 from xlknife.ui.worker import Job
 
@@ -15,6 +29,8 @@ MODE_HINTS = {
     PdfMode.FIELDS: "One column per 'Label: value' pair on each PDF's row. For invoices, "
     "forms and certificates.",
     PdfMode.TEXT: "Every line of text on a Text sheet, linked by PDF ID. Works on anything.",
+    PdfMode.TEMPLATE: "Draw boxes on the first PDF; each box becomes a column. For PDFs that "
+    "all share one layout, such as one supplier's invoices.",
 }
 
 
@@ -53,12 +69,27 @@ class PdfPage(ToolPage):
             "Install it with: pip install xlknife[ocr]",
         )
 
+        self.template: Template | None = None
+        self.template_card = Card("Template")
+        buttons = QWidget()
+        row = QHBoxLayout(buttons)
+        row.setContentsMargins(0, 0, 0, 0)
+        self.pick_button = QPushButton("Pick fields...")
+        self.load_button = QPushButton("Load template...")
+        row.addWidget(self.pick_button)
+        row.addWidget(self.load_button)
+        row.addStretch(1)
+        self.template_status = self.template_card.add_field("Fields", buttons, "No fields yet.")
+        self.pick_button.clicked.connect(self._pick)
+        self.load_button.clicked.connect(self._load)
+
         out = Card("Output")
         self.output = PathPicker(PickMode.SAVE_FILE, EXCEL_FILTER)
         out.add_field("Save as", self.output)
 
-        for w in (src, read, out):
+        for w in (src, read, self.template_card, out):
             self.body.addWidget(w)
+        self.template_card.setVisible(False)
         self.folder.path_changed.connect(self._folder_changed)
         self.recursive.toggled.connect(self._folder_changed)
         self.mode.currentIndexChanged.connect(self._mode_changed)
@@ -66,6 +97,32 @@ class PdfPage(ToolPage):
     def _mode_changed(self) -> None:
         if self.mode_hint is not None:
             self.mode_hint.setText(MODE_HINTS[self.mode.currentData()])
+        self.template_card.setVisible(self.mode.currentData() is PdfMode.TEMPLATE)
+
+    def _pick(self) -> None:
+        folder = self.folder.path()
+        files = find_files(folder, {".pdf"}, self.recursive.isChecked()) if folder else []
+        if not files:
+            QMessageBox.information(self, "Pick fields", "Choose a folder with PDFs first.")
+            return
+        picker = TemplatePicker(files[0], self.language.currentData(), self.template, self)
+        if picker.exec() == QDialog.DialogCode.Accepted:
+            self.set_template(picker.template())
+
+    def _load(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Load template", "", TEMPLATE_FILTER)
+        if not path:
+            return
+        try:
+            self.set_template(Template.load(Path(path)))
+        except XlknifeError as exc:
+            QMessageBox.warning(self, "Load template", str(exc))
+
+    def set_template(self, template: Template) -> None:
+        self.template = template
+        if self.template_status is not None:
+            names = ", ".join(f.name for f in template.fields)
+            self.template_status.setText(f"{len(template.fields)} field(s): {names}")
 
     def _folder_changed(self, *_: object) -> None:
         folder = self.folder.path()
@@ -85,5 +142,6 @@ class PdfPage(ToolPage):
             mode=self.mode.currentData(),
             recursive=self.recursive.isChecked(),
             ocr_language=self.language.currentData(),
+            template=self.template,
         )
         return lambda progress: pdf_to_excel(folder, output, options, progress)
