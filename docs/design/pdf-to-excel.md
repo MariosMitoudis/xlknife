@@ -121,7 +121,8 @@ Without the OCR extra, scanned pages are reported as "needs OCR", not silently s
 
 ## Edge cases to handle
 
-- A header row repeated on every page: drop repeats that match the first header.
+- A header row repeated on every page: drop repeats that match the first header (as printed,
+  before empty or repeated names are renamed). See the table rules below.
 - Password-protected or corrupt PDFs: skip, and list them in the summary (like Merge).
 - Rotated scans: RapidOCR's orientation classifier handles them; needs a test.
 - Multi-column text and page headers or footers: the Text mode keeps reading order; Fields
@@ -148,6 +149,29 @@ Two things the prototype did not show came up while building on real OCR output:
   titles are never split.
 - With few rows, merged header boxes can make the narrow line count look as common as the
   real one, so ties in the column count go to the wider count.
+
+### Tables over several pages
+
+Checked against real PDFs exported by Word (`tests/fixtures/word`, rebuilt with
+`scripts/make_word_fixtures.ps1`), which repeats header rows on every page:
+
+- **A table goes on over a page only where its header repeats** at the top of the next
+  page. A page that starts with any other table, even one with the same column count,
+  starts a new table. PDFs that do not repeat headers therefore put the rest of a split
+  table on a new sheet, with its first row as the header; Word documents are the common
+  case, and joining two different tables silently would be worse.
+- **Several header rows**: the first repeat shows how deep the header is. Rows that repeat
+  the table's first rows too were header rows all along, and their text is joined into
+  the column names (`Code (id)`). Up to three header rows are recognised. A table on a
+  single page cannot show this, so its second header row stays a data row.
+- **Rows broken by a page**: Word lets a tall row continue on the next page, moving only
+  the cells that did not fit. The first row on a continued page is joined back to the
+  row before it when it is missing a value in a column that every other row fills. A
+  blank first column alone is not enough, so grouped reports that leave a repeated
+  category blank are left alone.
+- Text that wraps inside a cell comes back with line breaks where the PDF wrapped it.
+  Joining with spaces would also remove real line breaks, so it is kept as printed.
+- The `PDFs` sheet lists each table with its sheet and pages: `Table 1 (p. 10-11)`.
 
 ## Sources
 

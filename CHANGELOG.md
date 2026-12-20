@@ -15,8 +15,13 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   rest: Tables (each kind of table on its own sheet, the same table from many files on
   one sheet), Fields (`Label: value` pairs as columns) or Text (every line). Detail rows
   carry the `PDF ID` and page, so sheets join back to their file. Digital and scanned
-  PDFs both work; ruled and borderless tables are rebuilt from word positions, and a
-  header repeated on every page is dropped.
+  PDFs both work; ruled and borderless tables are rebuilt from word positions. A table
+  continues over a page where its header repeats (one or more header rows), rows a page
+  break cut in two are joined back, and the `PDFs` sheet lists each table's pages
+  (`Table 1 (p. 10-11)`). Tested against real PDFs exported by Word.
+- **Template** mode for PDF to Excel: draw boxes on the first PDF of a folder, name each
+  one, and read the same boxes from every PDF, one column per box. Templates are saved as
+  JSON and can be loaded again. Diagonal watermarks are left out of what a box reads.
 - OCR for scanned pages as an optional extra (`pip install xlknife[ocr]`), using RapidOCR.
   Rows from scans carry an `OCR Confidence` column, and low-confidence cells are
   highlighted. A Greek recognition model is bundled so it works offline.
