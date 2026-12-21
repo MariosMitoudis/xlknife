@@ -9,5 +9,13 @@ from xlknife.ui.pages.match_page import MatchPage
 from xlknife.ui.pages.merge_page import MergePage
 from xlknife.ui.pages.pdf_page import PdfPage
 from xlknife.ui.pages.split_page import SplitPage
+from xlknife.ui.pages.unpivot_page import UnpivotPage
 
-PAGES: list[type[ToolPage]] = [DiffPage, MergePage, SplitPage, MatchPage, PdfPage]
+PAGES: list[type[ToolPage]] = [
+    DiffPage,
+    MergePage,
+    SplitPage,
+    MatchPage,
+    PdfPage,
+    UnpivotPage,  # last, so the other tools keep their Ctrl+N shortcuts
+]

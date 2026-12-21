@@ -7,6 +7,18 @@ uses [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Unpivot** tool: turns a wide sheet into long rows (`SKU, Name, Month, Value`) from one
+  `.xlsx`, `.xlsm` or `.csv`. A side-by-side window shows the sheet and the result: click a
+  row number (or a column letter, for a transposed sheet) to set the header line, click
+  each header to make it unpivoted, an ID or left out, and name the output columns on the
+  live preview. Both panes zoom. Values are written exactly as read; empty cells give rows
+  with an empty value unless *Skip empty cells* is ticked; duplicate headers are kept as
+  they are. Saves to `.xlsx` (refused up front past Excel's 1,048,575 rows) or `.csv`
+  (UTF-8 with BOM). Optional Clean, as in Merge. The summary shows that cells read =
+  rows written + empty cells skipped.
+
 ## [0.2.0] - 2026-12-20
 
 ### Added

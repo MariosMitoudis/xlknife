@@ -12,7 +12,7 @@ import codecs
 import csv
 import datetime as dt
 import zipfile
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Generator, Iterable
 from pathlib import Path
 
 import pandas as pd
@@ -78,15 +78,15 @@ def detect_delimiter(path: Path, encoding: str) -> str:
         return "\t" if path.suffix.lower() == ".tsv" else ","
 
 
-def iter_csv_rows(path: Path) -> Iterator[list[str]]:
-    """Stream a CSV as lists of strings (header first), skipping blank lines."""
+def iter_csv_rows(path: Path, keep_blank: bool = False) -> Generator[list[str]]:
+    """Stream a CSV as lists of strings (header first), skipping blank lines unless asked."""
     path = Path(path)
     encoding = detect_encoding(path)
     delimiter = detect_delimiter(path, encoding)
     with path.open("r", encoding=encoding, newline="") as fh:
         try:
             for row in csv.reader(fh, delimiter=delimiter):
-                if any(row):
+                if keep_blank or any(row):
                     yield row
         except csv.Error as exc:
             raise XlknifeError(f"{path.name} is not a readable CSV: {exc}") from exc
@@ -128,8 +128,10 @@ def _open_workbook(path: Path) -> Workbook:
         ) from exc
 
 
-def _iter_excel_rows(path: Path, sheet: str | int) -> Iterator[list[str]]:
-    """Stream a worksheet as lists of strings, skipping fully blank rows."""
+def _iter_excel_rows(
+    path: Path, sheet: str | int, keep_blank: bool = False
+) -> Generator[list[str]]:
+    """Stream a worksheet as lists of strings, skipping fully blank rows unless asked."""
     wb = _open_workbook(path)
     try:
         try:
@@ -138,7 +140,7 @@ def _iter_excel_rows(path: Path, sheet: str | int) -> Iterator[list[str]]:
             raise XlknifeError(f"Sheet '{sheet}' not found in {path.name}") from exc
         for row in ws.iter_rows(values_only=True):
             values = [cell_to_text(v) for v in row]
-            if any(values):
+            if keep_blank or any(values):
                 yield values
     finally:
         wb.close()
@@ -159,16 +161,19 @@ def list_sheets(path: Path) -> list[str]:
         wb.close()
 
 
-def iter_rows(path: Path, sheet: str | int = 0) -> Iterator[list[str]]:
-    """Stream any supported file as lists of strings, header row first."""
+def iter_rows(path: Path, sheet: str | int = 0, keep_blank: bool = False) -> Generator[list[str]]:
+    """Stream any supported file as lists of strings, header row first.
+
+    ``keep_blank`` keeps fully blank rows, so row positions match the sheet.
+    """
     path = Path(path)
     suffix = path.suffix.lower()
     if not path.is_file():
         raise XlknifeError(f"File not found: {path}")
     if suffix in CSV_SUFFIXES:
-        return iter_csv_rows(path)
+        return iter_csv_rows(path, keep_blank)
     if suffix in EXCEL_SUFFIXES:
-        return _iter_excel_rows(path, sheet)
+        return _iter_excel_rows(path, sheet, keep_blank)
     raise XlknifeError(f"Unsupported file type '{suffix}'. Use .xlsx, .xlsm or .csv.")
 
 

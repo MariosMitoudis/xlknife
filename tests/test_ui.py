@@ -364,3 +364,166 @@ def test_template_picker_zoom_keeps_boxes_in_pdf_points(qtbot, write_invoice):
     assert picker.view.zoom == MIN_ZOOM
     picker.fit_button.click()
     assert MIN_ZOOM < picker.view.zoom < MAX_ZOOM
+
+
+# -- unpivot picker ---------------------------------------------------------------
+REPORT = [["Sales 2026"], [None], ["SKU", "Name", "Jan", "Feb", "Total"], ["021", "Pen", 5, 7, 12]]
+
+
+def unpivot_picker(qtbot, path, **kwargs):
+    from xlknife.ui.unpivot_picker import UnpivotPicker
+
+    picker = UnpivotPicker(path, **kwargs)
+    qtbot.addWidget(picker)
+    return picker
+
+
+def click_cell(picker, row, column):
+    picker.source_view.clicked.emit(picker.source.index(row, column))
+
+
+def name_column(picker, column, name):
+    picker.result_model.setData(picker.result_model.index(0, column), name)
+
+
+def test_unpivot_picker_roles_preview_and_names(qtbot, write_xlsx):
+    from xlknife.core.unpivot import Layout
+
+    picker = unpivot_picker(qtbot, write_xlsx("r.xlsx", REPORT))
+    assert picker.source.header == 2  # guessed below the title
+    assert not picker.use_button.isEnabled()
+    click_cell(picker, 2, 0)  # SKU -> ID
+    click_cell(picker, 3, 1)  # a data cell: nothing happens
+    for _ in range(2):
+        click_cell(picker, 2, 4)  # Total -> ID -> left out
+    assert picker.chosen_layout() == Layout(header=2, ids=(0,), left_out=(4,))
+    model = picker.result_model
+    assert model.names == ["SKU", "", ""]
+    assert [model.data(model.index(r, c)) for r in (1, 2, 3) for c in (1, 2)] == [
+        "Name",
+        "Pen",
+        "Jan",
+        "5",
+        "Feb",
+        "7",
+    ]
+    assert "needs a name" in picker.status.text()
+    name_column(picker, 1, "Month")
+    name_column(picker, 2, " month ")
+    assert "called 'month'" in picker.status.text()
+    name_column(picker, 2, "Amount")
+    assert picker.use_button.isEnabled()
+    assert picker.names() == ("SKU", "Month", "Amount")
+
+
+def test_unpivot_picker_header_click_starts_over(qtbot, write_xlsx):
+    picker = unpivot_picker(qtbot, write_xlsx("r.xlsx", REPORT))
+    click_cell(picker, 2, 0)
+    picker.source_view.horizontalHeader().sectionClicked.emit(0)  # headers down column A
+    layout = picker.chosen_layout()
+    assert (layout.header, layout.transposed, layout.ids) == (0, True, ())
+    click_cell(picker, 2, 0)  # row 3 of column A ("SKU") is now a header cell
+    assert picker.chosen_layout().ids == (2,)
+    picker.source_view.verticalHeader().sectionClicked.emit(2)
+    assert picker.chosen_layout().transposed is False
+
+
+def test_unpivot_picker_restores_earlier_choices(qtbot, write_xlsx):
+    from xlknife.core.unpivot import Layout
+
+    layout = Layout(header=2, ids=(0, 1), left_out=(4,))
+    picker = unpivot_picker(
+        qtbot, write_xlsx("r.xlsx", REPORT), layout=layout, names=("Code", "Item", "Month", "Qty")
+    )
+    assert picker.chosen_layout() == layout
+    assert picker.names() == ("Code", "Item", "Month", "Qty")
+    assert picker.use_button.isEnabled()
+
+
+def test_unpivot_picker_reads_more_rows_as_it_scrolls(qtbot, write_csv, monkeypatch):
+    from xlknife.ui import unpivot_picker as module
+
+    monkeypatch.setattr(module, "CHUNK", 3)
+    path = write_csv("long.csv", "ID,Jan\n" + "".join(f"{i},{i}\n" for i in range(7)))
+    picker = unpivot_picker(qtbot, path)
+    source = picker.source
+    source.rows = source.rows[:3]  # as if only the first chunk had been read
+    source.complete = False
+    while source.canFetchMore():
+        source.fetchMore()
+    assert len(source.rows) == 8
+    path.rename(path.with_name("moved.csv"))  # the file is not held open
+
+
+def test_unpivot_picker_zoom(qtbot, write_xlsx):
+    from xlknife.ui.unpivot_picker import MAX_ZOOM, MIN_ZOOM
+
+    view = unpivot_picker(qtbot, write_xlsx("r.xlsx", REPORT)).source_view
+    view.set_zoom(100)
+    assert view.zoom == MAX_ZOOM
+    view.set_zoom(0)
+    assert view.zoom == MIN_ZOOM
+    assert view.horizontalHeader().sectionSize(0) == round(110 * MIN_ZOOM)
+
+
+def test_unpivot_page_end_to_end(qtbot, window, write_xlsx, tmp_path, monkeypatch):
+    from openpyxl import load_workbook
+
+    from xlknife.core.unpivot import Layout
+    from xlknife.ui.pages import unpivot_page
+
+    page = page_of(window, "UnpivotPage")
+    page.file.set_path(write_xlsx("r.xlsx", REPORT))
+    assert page.output.path().name.startswith("r_unpivoted_")
+    assert page.output.path().suffix == ".xlsx"
+    page.run_panel.run_button.click()
+    assert page.run_panel.status.text() == "Choose the columns first."
+
+    opened = []
+
+    class FakePicker:
+        def __init__(self, path, sheet, layout, names, skip_empty, parent):
+            opened.append((path.name, sheet, layout, names, skip_empty))
+
+        def exec(self):
+            return unpivot_page.QDialog.DialogCode.Accepted
+
+        def chosen_layout(self):
+            return Layout(header=2, ids=(0, 1), left_out=(4,))
+
+        def names(self):
+            return ("SKU", "Name", "Month", "Amount")
+
+        def summary(self):
+            return "Keeps SKU, Name"
+
+    monkeypatch.setattr(unpivot_page, "UnpivotPicker", FakePicker)
+    page.choose_button.click()
+    assert opened == [("r.xlsx", "Sheet1", None, (), False)]
+    assert page.columns_status.text() == "Keeps SKU, Name"
+    page.choose_button.click()  # reopens with the earlier choices
+    assert opened[1][2] == Layout(header=2, ids=(0, 1), left_out=(4,))
+
+    page.format.setCurrentIndex(1)
+    assert page.output.path().suffix == ".csv"
+    page.format.setCurrentIndex(0)
+    page.output.set_path(tmp_path / "out.xlsx")
+    run_and_wait(qtbot, page)
+    rows = list(load_workbook(tmp_path / "out.xlsx")["Unpivoted"].iter_rows(values_only=True))
+    assert rows == [
+        ("SKU", "Name", "Month", "Amount"),
+        ("021", "Pen", "Jan", "5"),
+        ("021", "Pen", "Feb", "7"),
+    ]
+
+    page.sheet.currentIndexChanged.emit(0)  # another sheet: choices start over
+    assert page.layout_choice is None
+
+
+def test_unpivot_page_needs_a_file_before_choosing(window, monkeypatch):
+    from xlknife.ui.pages import unpivot_page
+
+    told = []
+    monkeypatch.setattr(unpivot_page.QMessageBox, "information", lambda *a: told.append(a[2]))
+    page_of(window, "UnpivotPage").choose_button.click()
+    assert told == ["Choose the source file first."]

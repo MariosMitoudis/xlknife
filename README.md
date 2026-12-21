@@ -14,6 +14,7 @@ machine: no accounts, no uploads, no telemetry.
 | **Split CSV** | Stream a CSV that is too big for Excel into Excel-sized parts, either as separate files or as worksheets in one file. Memory use stays flat for multi-GB inputs. |
 | **Match** | Fuzzy-match records between two datasets with [RapidFuzz](https://github.com/rapidfuzz/RapidFuzz). Each row gets a score, a runner-up, and a status (`Exact` / `Matched` / `Review` / `No match`), with ambiguous matches flagged for a human. |
 | **PDF to Excel** | Read a folder of PDFs of one kind into one workbook: one row per PDF with a generated `PDF ID`, its pages and digital signatures, plus any mix of its **tables** (each kind on its own sheet, linked by `PDF ID`), **fields** (`Label: value` pairs as columns, for invoices and forms), plain **text** and a **template** (draw boxes on the first PDF; one column per box), all from one read of each PDF. Works on digital and scanned PDFs; scanned text is read with OCR, every row gets its OCR confidence, and doubtful cells are highlighted for review. |
+| **Unpivot** | Turn a wide sheet (one column per month, region or metric) into long rows (`SKU, Name, Month, Value`) for charts, pivot tables and databases, without Power Query. Pick the header row (or column, for a transposed sheet) and click each column to keep it as an ID, unpivot it or leave it out, while a live preview shows the result and you name its columns. Empty cells stay empty; duplicate headers are written as they are. Saves to .xlsx or .csv. |
 
 ## Your data is not changed
 
@@ -21,7 +22,7 @@ The design rule behind every tool: **values are read as text and written back as
 unless you explicitly opt in to type conversion.
 
 - `021` stays `021`, `1.50` stays `1.50`, `1E5` stays `1E5`, `NA` stays `NA`.
-- Merge's *Clean* option guesses each column's type from its first value, then converts the
+- Merge's and Unpivot's *Clean* option guesses each column's type from its first value, then converts the
   column **only if every value converts losslessly**. One `021` in an otherwise numeric
   column keeps the whole column as text, and the log tells you which row caused it.
 - Numbers longer than 15 digits (IDs, card numbers) are never turned into numbers, because
@@ -89,6 +90,7 @@ src/xlknife/
 │   ├── pdf.py       # PDF pages -> positioned words -> tables, fields or text
 │   ├── signatures.py # who signed a PDF, when and why (read, not verified)
 │   ├── template.py  # named boxes for the PDF Template mode, saved as JSON
+│   ├── unpivot.py   # wide -> long rows, columns addressed by position
 │   ├── ocr.py       # optional RapidOCR wrapper for scanned pages
 │   └── excel.py     # safe cell writing ("=..." stays text) and shared styling
 └── ui/              # PyQt6 shell
@@ -96,6 +98,7 @@ src/xlknife/
     ├── worker.py    # QThread runner so the UI never blocks
     ├── widgets.py   # PathPicker (drag & drop), Card, RunPanel
     ├── template_picker.py # draw and name boxes on a PDF page
+    ├── unpivot_picker.py  # source and result side by side, for Unpivot
     └── pages/       # one page per tool on top of ToolPage; listed in pages/__init__.py
 ```
 
@@ -110,7 +113,8 @@ src/xlknife/
   ragged CSVs, encodings, duplicate keys, ambiguous matches), and pytest-qt tests drive every
   page end to end. Coverage is about 95%, UI included.
 - **Researched before built.** Library and OCR choices for PDF to Excel are compared and
-  measured in [docs/design/pdf-to-excel.md](docs/design/pdf-to-excel.md).
+  measured in [docs/design/pdf-to-excel.md](docs/design/pdf-to-excel.md); Unpivot's choices
+  are in [docs/design/unpivot.md](docs/design/unpivot.md).
 - **Easy to extend.** A new tool is a core module, its tests and one page class added to a
   list. See [Adding a tool](CONTRIBUTING.md#adding-a-tool).
 
